@@ -28,6 +28,8 @@ export type Intent =
   | { kind: 'resume-pick'; n: number }
   | { kind: 'new' }
   | { kind: 'status' }
+  | { kind: 'mute' }
+  | { kind: 'unmute' }
   | { kind: 'help' }
   | { kind: 'stop' }
   | { kind: 'sub'; n: number }
@@ -36,7 +38,7 @@ export type Intent =
   | { kind: 'permission' }
   | { kind: 'select-skill' }
   | { kind: 'profile-switch' }
-  | { kind: 'display'; target: 'think'; value: 'on' | 'off' }
+  | { kind: 'display'; target: 'think' | 'ask'; value: 'on' | 'off' }
   | { kind: 'btw'; line: string }
   | { kind: 'onboard' }
   | { kind: 'passthrough'; name: string; line: string }
@@ -141,6 +143,10 @@ export function classifyInbound(text: string): Intent {
     case 'status':
       // /session is the TUI's info panel — the bot's mirror of it is /status.
     case 'session': return { kind: 'status' }
+    // Mute toggles act on the CURRENTLY BOUND session; extra args are
+    // ignored, exactly like /new and /model.
+    case 'mute': return { kind: 'mute' }
+    case 'unmute': return { kind: 'unmute' }
     case 'help': return { kind: 'help' }
     case 'stop': return { kind: 'stop' }
     case 'sub': {
@@ -171,6 +177,12 @@ export function classifyInbound(text: string): Intent {
       if (args[0] === 'think' && (args[1] === 'on' || args[1] === 'off')) {
         return { kind: 'display', target: 'think', value: args[1] }
       }
+      // ask on|off rides the SAME display intent (a second display target, not
+      // a new command kind): on = ask cards pop, off = silent (requests
+      // delegate to the remaining surfaces).
+      if (args[0] === 'ask' && (args[1] === 'on' || args[1] === 'off')) {
+        return { kind: 'display', target: 'ask', value: args[1] }
+      }
       return { kind: 'prompt', text: trimmed }
     }
     default:
@@ -194,6 +206,8 @@ export function helpText(bound: boolean): string {
     '· /resume N — 直接进入列表第 N 个会话',
     '· /new — 解绑当前会话（回到未绑定态）',
     '· /status — 绑定与运行状态',
+    '· /mute — 屏蔽当前会话：其提问/审批不再发到手机（委托其他端）',
+    '· /unmute — 解除当前会话的屏蔽',
     '· /stop — 停止当前正在运行的 turn',
     '· /btw 问题 — 主线运行中顺带问一句（旁路回答，卡片呈现，不进会话；空参回看上一条）',
     '· /sub N — 查看第 N 个子代理近况',
@@ -218,6 +232,7 @@ export function helpText(bound: boolean): string {
     '**本插件**',
     '· /feishu-onboard — 桌面端命令：扫码创建/绑定飞书应用并自动写好凭据与管理员（首次配置请回电脑端运行）',
     '· /feishu-plugin think on|off — 开关回复尾部的思考显示（默认开）',
+    '· /feishu-plugin ask on|off — 开关提问/审批弹卡（默认开；off=静默，提问委托其他端）',
     '· /help — 显示本说明',
     '',
     '其余以 / 开头的内容会作为 prompt 发给模型；',

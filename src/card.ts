@@ -23,7 +23,7 @@
  */
 
 import type { RunState } from './run-state.ts'
-import { contextTokensEstimate, reasoningTail, streamingTextTail, subagentDisplayLabel, subagentRows } from './run-state.ts'
+import { cardTodos, contextTokensEstimate, ORCHESTRATOR_MAX_REVIEW_ROUNDS, reasoningTail, streamingTextTail, subagentDisplayLabel, subagentRows } from './run-state.ts'
 import { clipLine, closeOpenFence, formatDuration, formatWhen, repairMojibake } from './text.ts'
 import type { ResumeRow } from './resume-table.ts'
 
@@ -163,13 +163,34 @@ export function roundNumber(state: RunState): number {
 }
 
 /**
+ * Role badge of the dsh-orchestrator loop, appended to the header title when
+ * the bound session runs the loop: `· 🧠 Planner`, `· 🔧 Executor`, and a
+ * review round shows `· 🔁 Review N/10` (the denominator is the loop's
+ * documented default cap — the role record does not carry the configured
+ * value). Inactive sessions render nothing (byte-identical to 0.18.1).
+ */
+export function orchestratorRoleBadge(state: RunState): string {
+  const orch = state.orchestrator
+  if (orch === undefined) return ''
+  if (orch.role === 'planner') {
+    // A review transition means the planner is judging the executor's report.
+    return orch.reason === 'review'
+      ? ` · 🔁 Review ${orch.reviewRound}/${ORCHESTRATOR_MAX_REVIEW_ROUNDS}`
+      : ' · 🧠 Planner'
+  }
+  return ' · 🔧 Executor'
+}
+
+/**
  * Header title line: `Round 3 · 🔧 bash · 8s` while running,
- * `Round 3 · ✅ 完成 · 3m12s` once ended.
+ * `Round 3 · ✅ 完成 · 3m12s` once ended. The orchestrator role badge (when
+ * the loop is active) trails the phase.
  */
 export function turnHeaderTitle(state: RunState, now: number, settledRoundMs?: number): string {
   const round = roundNumber(state)
+  const badge = orchestratorRoleBadge(state)
   if (settledRoundMs !== undefined && state.running) {
-    return `Round ${state.rounds} · 💬 回复 · ${formatDuration(settledRoundMs)}`
+    return `Round ${state.rounds} · 💬 回复 · ${formatDuration(settledRoundMs)}${badge}`
   }
   const phase = turnPhase(state)
   switch (phase.kind) {
@@ -177,18 +198,18 @@ export function turnHeaderTitle(state: RunState, now: number, settledRoundMs?: n
       const elapsed = state.turnStartedAt !== undefined && state.turnEndedAt !== undefined
         ? state.turnEndedAt - state.turnStartedAt
         : 0
-      return `Round ${round} · ${turnEndIcon(phase.reason)} ${turnEndWord(phase.reason)} · ${formatDuration(elapsed)}`
+      return `Round ${round} · ${turnEndIcon(phase.reason)} ${turnEndWord(phase.reason)} · ${formatDuration(elapsed)}${badge}`
     }
     case 'tool':
-      return `Round ${round} · 🔧 ${phase.name} · ${formatDuration(Math.max(0, now - phase.since))}`
+      return `Round ${round} · 🔧 ${phase.name} · ${formatDuration(Math.max(0, now - phase.since))}${badge}`
     case 'thinking':
-      return `Round ${round} · 🤔 thinking · ${formatDuration(Math.max(0, now - phase.since))}`
+      return `Round ${round} · 🤔 thinking · ${formatDuration(Math.max(0, now - phase.since))}${badge}`
     case 'stopping':
-      return `Round ${round} · ⛔ 停止中`
+      return `Round ${round} · ⛔ 停止中${badge}`
     case 'subagent':
-      return `Round ${round} · ⏳ subagent ×${phase.live}`
+      return `Round ${round} · ⏳ subagent ×${phase.live}${badge}`
     case 'processing':
-      return `Round ${round} · ⚙️ processing`
+      return `Round ${round} · ⚙️ processing${badge}`
   }
 }
 
@@ -276,10 +297,12 @@ function subagentItems(state: RunState): string[] {
  * carries a ◐ marker (a task list has no native in-progress state). Items
  * with an empty title are counted in the progress but not rendered. Unlike
  * the old one-line todo, the section stays visible when everything is done —
- * an all-checked list is the turn's closing state, not noise.
+ * an all-checked list is the turn's closing state, not noise. The
+ * orchestrator's executor plan todos take priority ({@link cardTodos}); a
+ * plain todo/write snapshot renders when the loop is not driving the work.
  */
 function todoSectionLines(state: RunState): string[] | undefined {
-  const todo = state.todo
+  const todo = cardTodos(state)
   if (todo === undefined || todo.length === 0) return undefined
   const done = todo.filter(item => item.status === 'completed').length
   const header = `##### 📋 Todo · ☑ ${done}/${todo.length}${done === todo.length ? ' · 全部完成' : ''}`

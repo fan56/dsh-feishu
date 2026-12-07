@@ -52,4 +52,29 @@ export interface LlmRetryData {
   readonly maxRetries?: number
 }
 
+/**
+ * dsh-orchestrator's role record, in the `plugin:` namespace. The loop keeps
+ * its role/plan state as plugin records (log-only, ignorable, whole-value
+ * replace — the last record wins), NOT SessionEventMap members, so the
+ * firehose delivers them to every listener regardless. Read STRUCTURALLY:
+ * we never import the dsh-orchestrator package (not a peer here), so only
+ * the fields the phone card needs are declared.
+ */
+export const ORCHESTRATOR_ROLE_RECORD = 'plugin:dsh-orchestrator/role' as const
+
+/** dsh-orchestrator's phase-card seal record — delivered too, but not folded here. */
+export const ORCHESTRATOR_PHASE_RECORD = 'plugin:dsh-orchestrator/phase' as const
+
+/** Structural view of one `plugin:dsh-orchestrator/role` record payload. */
+export interface OrchestratorRoleRecordData {
+  /** 'planner' | 'executor' | null — null means the loop went inactive. */
+  readonly role?: 'planner' | 'executor' | null
+  /** activate | off | handoff | review | progress | tool-failures | user | model-changed | done. */
+  readonly reason?: string
+  /** Full plan markdown handed to the executor; null when none. */
+  readonly plan?: string | null
+  /** Handoff round of the current plan (0 on the first handoff). */
+  readonly reviewRound?: number
+}
+
 export type { SessionEvent }
