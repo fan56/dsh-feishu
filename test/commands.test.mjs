@@ -137,3 +137,48 @@ test('help text lists /feishu-onboard as a desktop first-config command', () => 
     assert.match(text, /首次配置请回电脑端运行/)
   }
 })
+
+// ------------------------------------------------------------- mute/unmute --
+
+test('/mute and /unmute route to their own intents; extra args are ignored like /new', () => {
+  assert.deepEqual(classifyInbound('/mute'), { kind: 'mute' })
+  assert.deepEqual(classifyInbound('/unmute'), { kind: 'unmute' })
+  assert.deepEqual(classifyInbound('/mute  whatever'), { kind: 'mute' })
+  assert.deepEqual(classifyInbound('/unmute   '), { kind: 'unmute' })
+  // Unknown-argument behavior matches the standing table: slash tokens with
+  // args still classify by name, junk free text falls through as a prompt.
+  assert.deepEqual(classifyInbound('/muted'), { kind: 'prompt', text: '/muted' })
+  assert.deepEqual(classifyInbound('/mute/foo'), { kind: 'prompt', text: '/mute/foo' })
+})
+
+test('help text mentions /mute and /unmute', () => {
+  const text = helpText(true)
+  assert.match(text, /\/mute — 屏蔽当前会话/)
+  assert.match(text, /\/unmute — 解除当前会话的屏蔽/)
+})
+
+// ------------------------------------------------------------ ask on|off --
+
+test('/feishu-plugin ask on|off classifies as the ask display target (no new command kind)', () => {
+  assert.deepEqual(classifyInbound('/feishu-plugin ask on'), { kind: 'display', target: 'ask', value: 'on' })
+  assert.deepEqual(classifyInbound('/feishu-plugin ask off'), { kind: 'display', target: 'ask', value: 'off' })
+  // Missing or junk value falls through as a prompt, exactly like think.
+  assert.deepEqual(classifyInbound('/feishu-plugin ask'), { kind: 'prompt', text: '/feishu-plugin ask' })
+  assert.deepEqual(classifyInbound('/feishu-plugin ask maybe'), { kind: 'prompt', text: '/feishu-plugin ask maybe' })
+  // think keeps its own target — the two share the display intent, not the target.
+  assert.deepEqual(classifyInbound('/feishu-plugin think off'), { kind: 'display', target: 'think', value: 'off' })
+})
+
+test('/feishu-plugin ask does not collide with /mute /unmute or other feishu-plugin subcommands', () => {
+  assert.deepEqual(classifyInbound('/mute'), { kind: 'mute' })
+  assert.deepEqual(classifyInbound('/unmute'), { kind: 'unmute' })
+  // Bare /feishu-plugin and unknown subcommands stay prompts.
+  assert.deepEqual(classifyInbound('/feishu-plugin'), { kind: 'prompt', text: '/feishu-plugin' })
+  assert.deepEqual(classifyInbound('/feishu-plugin askx on'), { kind: 'prompt', text: '/feishu-plugin askx on' })
+})
+
+test('help text mentions /feishu-plugin ask on|off', () => {
+  for (const text of [helpText(true), helpText(false)]) {
+    assert.match(text, /\/feishu-plugin ask on\|off/)
+  }
+})

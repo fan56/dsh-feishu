@@ -5,8 +5,10 @@ import {
   buildAskAnsweredCard,
   buildAskCard,
   buildAskDismissedCard,
+  buildAskMutedNotice,
   parseAskAction,
   parseAskFormValue,
+  parseAskMuteAction,
 } from '../lib/ask-card.js'
 
 const questions = () => [
@@ -93,4 +95,78 @@ test('terminal cards: answered green with answers, dismissed grey with a reason'
 
   const cancelled = buildAskDismissedCard(questions(), 'cancelled', '')
   assert.ok(JSON.stringify(cancelled).includes('取消'))
+})
+
+test('buildAskCard subtitle: sourceLabel renders as dsh · 会话 <label> · 共 N 个问题', () => {
+  const card = buildAskCard(questions(), 'id-10', 'a1b2c3d4·dsh-feishu')
+  assert.equal(card.header.subtitle.content, 'dsh · 会话 a1b2c3d4·dsh-feishu · 共 3 个问题')
+  // Unbound prefix arrives pre-composed in the label — the card renders it verbatim.
+  const unbound = buildAskCard(questions(), 'id-13', '未绑定 · ffff0000·repo')
+  assert.equal(unbound.header.subtitle.content, 'dsh · 会话 未绑定 · ffff0000·repo · 共 3 个问题')
+})
+
+test('buildAskCard subtitle: no (or empty) sourceLabel keeps the legacy copy byte-identical', () => {
+  const omitted = buildAskCard(questions(), 'id-11')
+  assert.equal(omitted.header.subtitle.content, 'dsh · 共 3 个问题')
+  const empty = buildAskCard(questions(), 'id-12', '')
+  assert.equal(empty.header.subtitle.content, 'dsh · 共 3 个问题')
+})
+
+// ------------------------------------------------------------ mute controls --
+
+test('buildAskCard carries the 🔕 mute side button (outside the form, value + name both name the question)', () => {
+  const card = buildAskCard(questions(), 'id-77')
+  const mute = card.body.elements.filter(e => e.tag === 'button')
+  assert.equal(mute.length, 1, 'exactly one non-form sibling button')
+  assert.deepEqual(mute[0].value, { action: 'dsh_feishu_ask_mute', question_id: 'id-77' })
+  assert.equal(mute[0].name, 'dsh_feishu_ask_mute_id-77')
+  assert.match(mute[0].text.content, /屏蔽此会话/)
+  // The form is still elements[0] and submittable — the mute button must not
+  // disturb the form contract the submit tests above pin.
+  assert.equal(card.body.elements[0].tag, 'form')
+})
+
+test('parseAskMuteAction recognizes the value marker, falls back to the name prefix', () => {
+  const byValue = parseAskMuteAction({
+    operator: { open_id: 'ou_op' },
+    action: { tag: 'button', name: 'dsh_feishu_ask_mute_id-1', value: { action: 'dsh_feishu_ask_mute', question_id: 'id-1' } },
+  })
+  assert.deepEqual(byValue, { questionId: 'id-1' })
+
+  const byName = parseAskMuteAction({
+    action: { tag: 'button', name: 'dsh_feishu_ask_mute_id-2' }, // no value
+  })
+  assert.deepEqual(byName, { questionId: 'id-2' })
+
+  // Foreign markers, the submit marker, and malformed payloads never match.
+  assert.equal(parseAskMuteAction({ action: { value: { action: ASK_SUBMIT_ACTION, question_id: 'x' } } }), undefined)
+  assert.equal(parseAskMuteAction({ action: { value: { action: 'something_else' } } }), undefined)
+  assert.equal(parseAskMuteAction({ action: { name: 'other_prefix_1' } }), undefined)
+  assert.equal(parseAskMuteAction({ action: { value: { action: 'dsh_feishu_ask_mute', question_id: '' } } }), undefined)
+  assert.equal(parseAskMuteAction(null), undefined)
+  assert.equal(parseAskMuteAction('nope'), undefined)
+  assert.equal(parseAskMuteAction({}), undefined)
+})
+
+test('parseAskAction and parseAskMuteAction stay mutually exclusive', () => {
+  const mutePayload = { action: { value: { action: 'dsh_feishu_ask_mute', question_id: 'id-9' } } }
+  const submitPayload = { action: { value: { action: ASK_SUBMIT_ACTION, question_id: 'id-9' }, form_value: {} } }
+  assert.equal(parseAskAction(mutePayload), undefined)
+  assert.equal(parseAskMuteAction(submitPayload), undefined)
+})
+
+test('buildAskMutedNotice: grey terminal header, notice line, form intact and submittable', () => {
+  const card = buildAskMutedNotice(questions(), 'id-42', 'a1b2c3d4·repo')
+  assert.equal(card.schema, '2.0')
+  assert.equal(card.header.template, 'grey')
+  assert.match(card.header.title.content, /已屏蔽此会话/)
+  const notice = card.body.elements[0]
+  assert.equal(notice.tag, 'markdown')
+  assert.match(notice.content, /\/unmute/)
+  const form = card.body.elements.find(e => e.tag === 'form')
+  assert.equal(form.name, 'dsh_feishu_ask_form')
+  const submit = form.elements.at(-1)
+  assert.equal(submit.form_action_type, 'submit')
+  assert.deepEqual(submit.value, { action: ASK_SUBMIT_ACTION, question_id: 'id-42' })
+  assert.equal(card.body.elements.filter(e => e.tag === 'button').length, 0, 'no mute button on the muted card')
 })

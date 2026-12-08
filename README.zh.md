@@ -25,6 +25,14 @@
 - **交互式问询**：agent 调 ask_user_question 时，手机弹**交互卡**（下拉/多选/文本输入 + 提交），
   答完即回传；配 [ask-router](https://www.npmjs.com/package/@aiwayds/dsh-ask-router) 可与
   桌面 TUI **双端同弹、先答先得**
+- **问询卡带来源标识**：ask 卡与审批卡都标明提问来源——会话 id 前 8 位 · 目录名
+  （如 `a1b2c3d4·dsh-feishu`）；不是当前绑定会话发来的提问带「未绑定 · 」前缀，一眼分清谁在问
+- **会话屏蔽与全局静默**：ask 卡尾部「🔕 屏蔽此会话」一键屏蔽该会话的后续提问/审批弹卡
+  （当前这张卡仍可正常作答）；`/mute` `/unmute` 命令行同款；`/feishu-plugin ask off`
+  一键全静默。屏蔽与静默都不吞消息——插件放弃处理，交给其他插件照常处理
+- **dsh-orchestrator 循环适配**：会话跑 orchestrator 循环时，Round 卡标题带角色徽标
+  （🧠 Planner / 🔧 Executor / 🔁 Review N/10）、todo 区优先渲染执行者的 plan 步骤清单、
+  /status 显示角色行；中途接管（/resume、重启后自动绑定）会从会话日志回填角色状态
 - **群聊支持**：把机器人拉进飞书群——@它 即可派活、执行命令（仅白名单成员可触发，其余人完全隐身）；
   在机器人正驱动的群里，发图**无需 @** 直接进会话
 - **图片派活**：私聊直接发图——自动下载、嗅探格式、落成持久附件引用，以图像块注入会话
@@ -197,7 +205,9 @@ dsh plugin --profile <name> remove @aiwayds/dsh-feishu
 | `/new` | 开一个全新会话并接入（继承工作目录、模型和推理档位） |
 | `/stop` | 停止当前 turn（排队消息保留） |
 | `/btw <问题>` | **顺带一问**：主线任务运行中发起旁路提问——一次无工具的模型调用（带最近对话快照），答案流式打进独立卡片，主线完全无感。不进会话记录；主线空闲时拒绝；`--model provider/model` 临时换模型；空参 `/btw` 重发上一条问答（`btwContextMessages` 配置快照条数） |
-| `/status` | 绑定与运行状态 |
+| `/status` | 绑定与运行状态（含 ask 弹卡开关、已屏蔽会话、orchestrator 角色行） |
+| `/mute` | **屏蔽当前绑定的会话**：其后续 ask 提问与审批卡不再发到手机（插件放弃处理，交给其他插件/界面照常处理）；按会话记住、持久保存，`/unmute` 解除 |
+| `/unmute` | 解除当前会话的屏蔽 |
 | `/sub N` | 查看第 N 个子代理近况 |
 | `/model` | **交互式模型选择**（两步：选 provider → 选该 provider 下的模型）；bot 建的会话实时切换，否则存为手机默认（/new 生效） |
 | `/think` | **交互式思考档位选择**（当前模型的推理档位 + provider 默认）；bot 建的会话实时切换，否则存为手机默认 |
@@ -205,6 +215,7 @@ dsh plugin --profile <name> remove @aiwayds/dsh-feishu
 | `/select-skill` | **交互式技能选择**（当前工作区用户可调用的技能）；激活走 dsh 原生 `/name` 技能手势 |
 | `/profile-switch` | **交互式模型 profile 切换**（读 `$DSH_HOME/model-profiles.json`）；应用该 profile 的 provider/model/effort（agent frontmatter 更新仍在电脑端） |
 | `/feishu-plugin think on\|off` | 开关活动区的思考尾行（默认开） |
+| `/feishu-plugin ask on\|off` | 开关提问/审批弹卡（默认 on）：`off` 完全静默——所有会话的 ask 与审批卡都不再弹到手机（消息仍由其他插件照常处理）；`on` 恢复 |
 | `/settings` `/preset` `/theme` `/reload` `/hotkeys` `/model-sync` `/export` `/agents` `/subagents` `/profile-cfg` `/login` `/logout` `/skills` | 桌面端 **dsh-tui-pi** 插件提供（交互面板）——手机端会拒绝并引导去电脑端（有手机侧替代的附提示，如 `/skills` → `/select-skill`） |
 | `/goal` `/dcp` | dsh 运行时存在但暂未适配——拒绝并引导去电脑端 |
 | `/session` | 镜像为 `/status` |
@@ -221,6 +232,42 @@ dsh plugin --profile <name> remove @aiwayds/dsh-feishu
 电脑上会话跑到一半 → 地铁上打开飞书 → /resume 选会话
 → 发消息接着干（自动 steer）→ agent 问询时手机点选 → /stop 随时叫停
 ```
+
+## 🔕 屏蔽与静默：不想在手机上答题时
+
+三个粒度，从单卡到全局：
+
+1. **单卡屏蔽**：每张 ask 卡尾部都有「🔕 屏蔽此会话」按钮——点一下，该会话后续的 ask/审批卡
+   不再弹到手机，**当前这张卡仍可正常作答**（卡片转为灰色提示态，表单原样保留，回答照常提交）。
+   审批卡受卡片控件限制没有这个按钮，改在描述里给 `/mute` 文字提示——发 `/mute` 同效。
+2. **会话屏蔽**：`/mute` 屏蔽当前绑定的会话（按会话记住、重启后仍生效），`/unmute` 解除；
+   `/status` 列出已屏蔽会话。
+3. **全局静默**：`/feishu-plugin ask off` 完全静默——所有会话的 ask 与审批卡都不再弹到手机；
+   `on` 恢复弹卡。
+
+**语义保证**：屏蔽与静默都不是「吞掉」消息——本插件放弃处理这些提问，它们照常交给其他
+插件/界面（桌面 TUI、CLI 等）处理，任务流程不会被卡住；手机端只是不再弹卡。
+解除屏蔽（或 `ask on`）后，新提问重新弹到手机。
+
+## 🧠 dsh-orchestrator 循环适配
+
+绑定的会话跑 dsh-orchestrator 循环时，卡片与状态会跟随循环角色：
+
+- **角色徽标**：Round 卡标题尾部带当前角色——`· 🧠 Planner`（规划中）、`· 🔧 Executor`（执行中）、
+  复核阶段 `· 🔁 Review N/10`（第 N 轮复核）；没跑循环的会话不带徽标，显示与旧版完全一致
+- **plan todos 优先渲染**：Executor 阶段，卡片 todo 区优先渲染 planner 计划里的执行步骤清单
+  （计划 `## Steps` / `## 执行步骤` 小节下的编号列表）；执行者用 todo/write 写入的实时快照
+  一旦就绪即以快照为准（打勾进度实时可见）；计划里没有可解析步骤时回落为普通 todo 展示
+- **/status 角色行**：显示 `🧠 orchestrator：Planner（handoff）` 这样的角色行——当前角色与
+  进入原因；复核阶段显示 `复核 Round N/10`
+- **中途接管回填**：`/resume` 进入一个循环进行中的会话、或 dsh 重启后自动重新绑定，插件会从
+  会话日志回填角色状态（角色、复核轮次、plan 步骤）——卡片与 /status 立即显示正确角色，
+  无需等下一次角色切换
+
+已知折中：
+
+- turn 切换瞬间 todos 可能短暂显示为全部未勾选——执行者的下一个 todo/write 到达后即恢复
+- `Review N/10` 的分母按循环默认上限 10 渲染（角色记录不携带循环配置的实际上限）
 
 ## ⚙️ 配置参考（`config:` 块）
 
@@ -262,7 +309,7 @@ feishu」，指南会自动加载——先核查前置条件（飞书应用、�
 
 ```bash
 npm run check    # tsc --noEmit
-npm test         # 构建 + node --test（230+ 个纯逻辑单测）
+npm test         # 构建 + node --test（600+ 个纯逻辑单测）
 ```
 
 ## 边界
@@ -276,6 +323,8 @@ npm test         # 构建 + node --test（230+ 个纯逻辑单测）
 - 审批卡走宿主 `approval/request` 瀑布，沿用选择器 10 分钟 TTL；过期或投递失败的审批一律
   fail-closed 返回 `unavailable`——绝不隐式放行
 - resume 附着后不回放历史；turn 进行中附着时计数从附着时刻起算
+- 屏蔽（`/mute`、卡上「🔕 屏蔽此会话」）与静默（`/feishu-plugin ask off`）只是本插件不再弹卡——
+  提问与审批照常由其他插件/界面处理，消息不会被吞、流程不会被卡死
 - web profile 请勿安装 ask-router（上游 apiproxy 不容忍重复注册）
 
 ---
