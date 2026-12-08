@@ -19,6 +19,11 @@ export const MODEL_SUBMIT_ACTION = 'dsh_feishu_model_submit'
 
 const PROVIDER_SUBMIT_NAME_PREFIX = 'dsh_feishu_model_provider_'
 const MODEL_SUBMIT_NAME_PREFIX = 'dsh_feishu_model_submit_'
+// Cancel buttons use their OWN prefixes: they must never match the submit
+// name fallback in flowIdOf(), and every button name on the card is unique
+// (Feishu 230099).
+const PROVIDER_CANCEL_NAME_PREFIX = 'dsh_feishu_model_provider_cancel_'
+const MODEL_CANCEL_NAME_PREFIX = 'dsh_feishu_model_cancel_'
 
 /** Compact token count for narrow screens (`128k`, `1M`). */
 function fmtTokens(n: number): string {
@@ -49,16 +54,18 @@ export interface ModelInfo {
   readonly contextWindow?: number
 }
 
-/** One recognized provider-step submit. */
+/** One recognized provider-step submit (or its cancel button). */
 export interface ParsedModelProviderAction {
-  readonly provider: string
+  readonly provider?: string
   readonly flowId: string
+  readonly cancel?: boolean
 }
 
-/** One recognized model-step submit. */
+/** One recognized model-step submit (or its cancel button). */
 export interface ParsedModelSubmitAction {
   readonly flowId: string
-  readonly model: string
+  readonly model?: string
+  readonly cancel?: boolean
 }
 
 /**
@@ -69,11 +76,15 @@ export interface ParsedModelSubmitAction {
 export function parseModelProviderAction(data: unknown): ParsedModelProviderAction | undefined {
   const action = actionOf(data)
   if (action === undefined) return undefined
+  const flowId = flowIdOf(action, MODEL_PROVIDER_ACTION, PROVIDER_SUBMIT_NAME_PREFIX)
+  if (flowId === undefined) return undefined
+  // #10: cancel carries no form_value — recognize it BEFORE the form guard,
+  // but only after flowIdOf() has validated our marker (foreign → undefined).
+  if (isCancel(action)) return { flowId, cancel: true }
   const formValue = objectOf((action as { form_value?: unknown }).form_value)
   const provider = formValue === undefined ? undefined : (formValue as { provider?: unknown }).provider
   if (typeof provider !== 'string' || provider === '') return undefined
-  const flowId = flowIdOf(action, MODEL_PROVIDER_ACTION, PROVIDER_SUBMIT_NAME_PREFIX)
-  return flowId === undefined ? undefined : { provider, flowId }
+  return { provider, flowId }
 }
 
 /**
@@ -83,11 +94,19 @@ export function parseModelProviderAction(data: unknown): ParsedModelProviderActi
 export function parseModelSubmitAction(data: unknown): ParsedModelSubmitAction | undefined {
   const action = actionOf(data)
   if (action === undefined) return undefined
+  const flowId = flowIdOf(action, MODEL_SUBMIT_ACTION, MODEL_SUBMIT_NAME_PREFIX)
+  if (flowId === undefined) return undefined
+  if (isCancel(action)) return { flowId, cancel: true }
   const formValue = objectOf((action as { form_value?: unknown }).form_value)
   const model = formValue === undefined ? undefined : (formValue as { model?: unknown }).model
   if (typeof model !== 'string' || model === '') return undefined
-  const flowId = flowIdOf(action, MODEL_SUBMIT_ACTION, MODEL_SUBMIT_NAME_PREFIX)
-  return flowId === undefined ? undefined : { flowId, model }
+  return { flowId, model }
+}
+
+/** True when the card action is one of OUR cancel buttons. */
+function isCancel(action: Record<string, unknown>): boolean {
+  const buttonValue = objectOf((action as { value?: unknown }).value)
+  return buttonValue?.cancel === true
 }
 
 /**
@@ -165,6 +184,15 @@ export function buildModelProviderCard(
             },
           ],
         },
+        // #10: a cancel button OUTSIDE the form — it never submits a provider,
+        // and its own name prefix cannot be mistaken for a submit (230099).
+        {
+          tag: 'button',
+          name: `${PROVIDER_CANCEL_NAME_PREFIX}${flowId}`,
+          value: { action: MODEL_PROVIDER_ACTION, flow_id: flowId, cancel: true },
+          text: { tag: 'plain_text', content: '取消' },
+          type: 'default',
+        },
       ],
     },
   }
@@ -212,8 +240,30 @@ export function buildModelPickCard(
             },
           ],
         },
+        // #10: same cancel affordance on step 2 — no model is applied when tapped.
+        {
+          tag: 'button',
+          name: `${MODEL_CANCEL_NAME_PREFIX}${flowId}`,
+          value: { action: MODEL_SUBMIT_ACTION, flow_id: flowId, provider, cancel: true },
+          text: { tag: 'plain_text', content: '取消' },
+          type: 'default',
+        },
       ],
     },
+  }
+}
+
+/** Terminal card: the operator cancelled a /model flow (grey). */
+export function buildModelCancelledCard(subtitle: string): Schema2Card {
+  return {
+    schema: '2.0',
+    config: { width_mode: 'fill' },
+    header: {
+      title: { tag: 'plain_text', content: '🚫 已取消选择模型' },
+      subtitle: { tag: 'plain_text', content: `dsh · ${subtitle}` },
+      template: 'grey',
+    },
+    body: { elements: [{ tag: 'markdown', content: '已取消，未做任何更改；如需切换请重新 /model。' }] },
   }
 }
 

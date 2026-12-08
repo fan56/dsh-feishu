@@ -28,7 +28,9 @@ Drive an existing [dsh](https://github.com/deepseek-ai/deepseek-harness) (DeepSe
 - **Interactive pickers for the desktop selectors**: `/think` (reasoning
   effort), `/permission` (permission preset), `/select-skill` (skill
   activation) and `/profile-switch` (model profiles) render as one-tap
-  selection cards on the phone
+  selection cards on the phone; every picker card is cancellable — tap 取消 to
+  skip it without injecting a skill or switching a model, and other messages
+  still go through while the card is open
 - **Interactive /resume**: pick a session from the card (dropdown + enter), or just reply `/resume N`
 - **One-tap corrupt-log repair**: if /resume hits a damaged session log (historical double-writer writes), the bot offers a repair card — it rebuilds the log in place (the original is kept as a backup) and re-enters the session
 - **`/new` starts a fresh session** that inherits the previous one's working directory, model and reasoning effort
