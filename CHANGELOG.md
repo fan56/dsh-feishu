@@ -3,11 +3,14 @@
 All notable changes to dsh-feishu are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased]
+## [0.19.1] - 2026-12-08
 
 ### Fixed
 - **Selection cards can now be cancelled (fan56/dsh-feishu#10).** The `select`-mode cards (`/select-skill`, `/profile-switch`, `/think`, `/permission`) and both `/model` steps carry a 取消 button; tapping it greys the card, settles the flow as cancelled, and applies nothing (no skill injection, no model switch). Cancellation is idempotent and stale submits on an old flow id are no-ops. Previously only `buttons`-mode pickers (`/think`, `/permission`) offered cancel; the `select`-mode pickers had none.
 - **Interactive pickers no longer block the inbound queue (fan56/dsh-feishu#10).** `/think`, `/permission`, `/select-skill` and `/profile-switch` run detached on the command path: while their card waits for a tap, new messages (including plain prompts and `/status`) are processed immediately instead of queueing behind it.
+
+### Tests
+- 615 unit tests pass (7 new: 5 /model cancel, 1 selector cancel, 1 queue non-blocking regression); clean typecheck and real-dsh boot smoke.
 
 ## [0.18.1] - 2026-11-24
 
