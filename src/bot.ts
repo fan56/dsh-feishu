@@ -45,6 +45,7 @@ import {
 import { SessionAlreadyOwnedError } from '@deepseek-ai/dsh-session-persistence'
 import { defaultRepairBackend, type RepairBackend } from './log-repair.ts'
 import {
+  buildModelCancelledCard,
   buildModelPickCard,
   buildModelProviderCard,
   buildModelProviderSettledCard,
@@ -722,10 +723,13 @@ export class FeishuBot {
       case 'stop': await this.handleStop(); break
       case 'sub': await this.handleSub(intent.n); break
       case 'model': await this.handleModel(); break
-      case 'think': await this.interactiveCommand(runThinkCommand); break
-      case 'permission': await this.interactiveCommand(runPermissionCommand); break
-      case 'select-skill': await this.interactiveCommand(runSelectSkillCommand); break
-      case 'profile-switch': await this.interactiveCommand(runProfileSwitchCommand); break
+      // #10: interactive pickers wait for an operator tap — never await them
+      // on the inbound drain, or every later message (incl. plain prompts and
+      // /status) queues up behind a card the operator has not touched.
+      case 'think': void this.interactiveCommand(runThinkCommand).catch(error => this.ctx.logger.warn('dsh-feishu: interactive command crashed: %o', error)); break
+      case 'permission': void this.interactiveCommand(runPermissionCommand).catch(error => this.ctx.logger.warn('dsh-feishu: interactive command crashed: %o', error)); break
+      case 'select-skill': void this.interactiveCommand(runSelectSkillCommand).catch(error => this.ctx.logger.warn('dsh-feishu: interactive command crashed: %o', error)); break
+      case 'profile-switch': void this.interactiveCommand(runProfileSwitchCommand).catch(error => this.ctx.logger.warn('dsh-feishu: interactive command crashed: %o', error)); break
       case 'btw': await this.handleBtw(message, intent.line); break
       case 'onboard':
         // Desktop-only one-shot config — never let it reach the model as a
@@ -2261,6 +2265,19 @@ export class FeishuBot {
     return out
   }
 
+  /** Patch a live /model flow's card(s) grey and forget the flow (#10). */
+  private cancelLiveModelFlow(): void {
+    const flow = this.modelFlow
+    if (flow === undefined) return
+    this.modelFlow = undefined
+    if (flow.cardMessageId !== undefined) {
+      void this.chain(() => this.lark.patchCard(flow.cardMessageId!, buildModelCancelledCard('模型选择已取消')))
+    }
+    if (flow.providerCardMessageId !== undefined) {
+      void this.chain(() => this.lark.patchCard(flow.providerCardMessageId!, buildModelCancelledCard('模型选择已取消')))
+    }
+  }
+
   /**
    * /model step 1: list the registered providers (grouped classification —
    * the next step lists the chosen provider's models).
@@ -2277,6 +2294,9 @@ export class FeishuBot {
       await this.reply('没有已注册的 provider。')
       return
     }
+    // A re-entry while a card is still live must not leave a clickable orphan:
+    // grey out the old card(s) before replacing the flow (#10).
+    this.cancelLiveModelFlow()
     const flowId = randomUUID()
     this.modelFlow = { id: flowId, provider: undefined, providerCardMessageId: undefined, cardMessageId: undefined }
     const current = this.runState.provider !== undefined && this.runState.model !== undefined
@@ -2287,39 +2307,44 @@ export class FeishuBot {
   }
 
   /** /model step 2: list the chosen provider's models. */
-  private async handleModelProviderPicked(parsed: { provider: string; flowId: string }): Promise<void> {
+  private async handleModelProviderPicked(parsed: { provider?: string; flowId: string; cancel?: boolean }): Promise<void> {
     if (this.modelFlow === undefined || this.modelFlow.id !== parsed.flowId) return
+    if (parsed.cancel === true) {
+      this.cancelLiveModelFlow()
+      return
+    }
+    const provider = parsed.provider!
     const llm = this.llm()
     if (llm === undefined || typeof llm.listModels !== 'function') return
     let models: readonly ModelInfo[]
     try {
-      models = await llm.listModels(parsed.provider)
+      models = await llm.listModels(provider)
     } catch (error) {
       await this.reply(`列出模型失败：${clipLine(String(error instanceof Error ? error.message : error), 200)}`)
       return
     }
     if (models.length === 0) {
-      await this.reply(`provider ${parsed.provider} 没有可用模型。`)
+      await this.reply(`provider ${provider} 没有可用模型。`)
       return
     }
     // Context windows come from resolveModelInfo, not the catalog — enrich
     // best-effort so the picker shows `· 128k ctx` per model when known.
     let enriched: readonly ModelInfo[] = models
     try {
-      enriched = await this.enrichModelsWithContext(llm, parsed.provider, models)
+      enriched = await this.enrichModelsWithContext(llm, provider, models)
     } catch {
       // Enrichment is cosmetic — a failure degrades to the plain catalog.
     }
-    this.modelFlow.provider = parsed.provider
+    this.modelFlow.provider = provider
     const chatId = this.store.get().lastChatId
     if (chatId === undefined) return
-    const messageId = await this.lark.sendCard(chatId, buildModelPickCard(parsed.provider, enriched, parsed.flowId))
+    const messageId = await this.lark.sendCard(chatId, buildModelPickCard(provider, enriched, parsed.flowId))
     if (this.modelFlow === undefined) return
     // Grey out the provider card — the flow moved on; a stale submit there
     // would otherwise be a silent no-op.
     if (this.modelFlow.providerCardMessageId !== undefined) {
       const providerCardId = this.modelFlow.providerCardMessageId
-      void this.chain(() => this.lark.patchCard(providerCardId, buildModelProviderSettledCard(parsed.provider)))
+      void this.chain(() => this.lark.patchCard(providerCardId, buildModelProviderSettledCard(provider)))
       this.modelFlow.providerCardMessageId = undefined
     }
     if (messageId !== undefined) this.modelFlow.cardMessageId = messageId
@@ -2415,11 +2440,20 @@ export class FeishuBot {
    * ref; otherwise remember the pick as the phone default (used by /new)
    * and point desktop-driven sessions at the desktop switcher.
    */
-  private async handleModelSubmitted(parsed: { flowId: string; model: string }): Promise<void> {
+  private async handleModelSubmitted(parsed: { flowId: string; model?: string; cancel?: boolean }): Promise<void> {
     const flow = this.modelFlow
-    if (flow === undefined || flow.id !== parsed.flowId || flow.provider === undefined) return
+    if (flow === undefined || flow.id !== parsed.flowId) return
+    // #10: cancel carries no form_value/model — settle the flow grey without
+    // applying anything. Must run before the provider guard: a provider-step
+    // cancel can arrive while flow.provider is still undefined.
+    if (parsed.cancel === true) {
+      this.cancelLiveModelFlow()
+      return
+    }
+    if (flow.provider === undefined) return
+    const model = parsed.model!
     this.modelFlow = undefined
-    const selection: ModelSelectionUpdate = { provider: flow.provider, model: parsed.model }
+    const selection: ModelSelectionUpdate = { provider: flow.provider, model }
     const target = await this.applyModelSelection(selection)
     const bound = this.binder.getSessionId()
     const chatId = this.store.get().lastChatId

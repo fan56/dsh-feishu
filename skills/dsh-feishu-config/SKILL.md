@@ -199,6 +199,9 @@ dsh 主目录的 `dsh-feishu-state.json`。
 | `/select-skill` | 交互式技能激活选择（桌面 `/skills` 的手机替代） |
 | `/profile-switch` | 交互式模型 profile 切换 |
 
+上述选择卡（含 `/model` 两步）都有「取消」按钮：点了即跳过、不改变当前技能/模型/
+profile；卡片挂着期间仍可继续收发消息，不会被阻塞。
+
 桌面系命令（`/settings` `/preset` `/theme` `/reload` `/hotkeys` `/model-sync` `/export`
 `/agents` `/subagents` `/profile-cfg` `/login` `/logout` `/skills`，以及 `/goal` `/dcp`）
 由桌面 dsh-tui-pi 插件提供或暂未适配——手机端会拒绝并指路去电脑端（`/skills` 会提示

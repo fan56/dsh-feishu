@@ -116,6 +116,18 @@ function pick(bot, flowId, value) {
   })
 }
 
+/** Tap a selector card's 取消 button (value + name exactly as rendered). */
+function cancel(bot, flowId) {
+  bot.onCardAction({
+    operator: { open_id: 'ou_op' },
+    action: {
+      tag: 'button',
+      name: `dsh_feishu_sel_${flowId}_cancel`,
+      value: { action: 'dsh_feishu_sel', flow_id: flowId, cancel: true },
+    },
+  })
+}
+
 const EFFORTS = [
   { id: 'off', name: 'Off' },
   { id: 'low', name: 'Low', description: 'fast' },
@@ -357,7 +369,7 @@ test('/select-skill notes the total when the list is truncated at 50', async () 
   const select = form.elements.find(e => e.tag === 'select_static')
   assert.equal(select.options.length, 50)
 
-  pick(bot, flowIdOf(sends[0])) // cancel
+  cancel(bot, flowIdOf(sends[0])) // explicit cancel — select cards now carry a real cancel button
   await run
 })
 

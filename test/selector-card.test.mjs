@@ -88,6 +88,27 @@ test('select mode builds a schema 2.0 form card whose submit carries a value (20
   assert.equal(submit.name, 'dsh_feishu_sel_flow-1')
   // Every button carries a value — the 200340 rejection is client-side.
   for (const button of buttonsOf(card)) assert.notEqual(button.value, undefined)
+
+  // #10: select mode must also be cancellable — a standalone button after
+  // the form (never a form submit), with a unique name (Feishu 230099).
+  const buttons = buttonsOf(card)
+  const cancel = buttons.find(button => button.value.cancel === true)
+  assert.ok(cancel, 'select-mode card carries a cancel button')
+  assert.equal(cancel.text.content, '取消')
+  assert.equal(cancel.type, 'default')
+  assert.equal(cancel.form_action_type, undefined)
+  assert.equal(cancel.name, 'dsh_feishu_sel_flow-1_cancel')
+  assert.ok(cancel.name.endsWith('_cancel'))
+  assert.equal(new Set(buttons.map(button => button.name)).size, buttons.length)
+  assert.deepEqual(
+    parseSelectorAction({ action: { name: cancel.name, value: cancel.value } }),
+    { flowId: 'flow-1', cancel: true },
+  )
+  // Same when the SDK strips value — the name fallback still means cancel.
+  assert.deepEqual(
+    parseSelectorAction({ name: cancel.name }, cancel.name),
+    { flowId: 'flow-1', cancel: true },
+  )
 })
 
 test('buttons mode renders one immediate button per option plus a cancel button', () => {

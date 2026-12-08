@@ -1,8 +1,8 @@
 /**
  * Generic selection card (selector FW): pure builders/parsers for one-shot
- * choice cards any adapter can present. Two modes:
+ * choice cards any adapter can present. Two modes (BOTH carry a cancel button):
  * - `select` — a select_static + submit button inside a form; the pick rides
- *   `form_value.pick` on submit;
+ *   `form_value.pick` on submit; a separate cancel button sits after the form;
  * - `buttons` — one immediate button per option (the pick rides the button
  *   `value`), plus a cancel button; no form container.
  *
@@ -152,6 +152,17 @@ export function buildSelectorCard(flow: SelectorFlowRef): Schema2Card {
           form_action_type: 'submit',
         },
       ],
+    })
+    // Both modes must be cancellable (#10): the cancel button sits outside
+    // the form so it never triggers a submit, and its distinct `_cancel` name
+    // keeps every button name unique on the card (Feishu 230099). The parser
+    // already recognizes both the value and the name fallback.
+    elements.push({
+      tag: 'button',
+      name: `${SELECTOR_NAME_PREFIX}${flow.id}_cancel`,
+      value: { action: SELECTOR_ACTION, flow_id: flow.id, cancel: true },
+      text: { tag: 'plain_text', content: '取消' },
+      type: 'default',
     })
   }
   // Schema V2 has no note component — the footer rides markdown after `---`.
