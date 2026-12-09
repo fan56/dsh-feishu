@@ -12,6 +12,8 @@
  * 4. Actions: `unbind` clears the bound session; `reconnect` re-arms.
  * 5. The structural fallback (no schema package) keeps routes working.
  * 6. Seam-less contexts skip registration silently.
+ * 7. `configured` is true only when armed + both credentials + ≥1 effective
+ *    operator all hold; `stateScope`/`statePath` ride the status payload.
  */
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -44,6 +46,8 @@ function fakeDeps(overrides = {}) {
     boundSessionId: 'sess-123',
     lastChatId: 'oc_chat_9',
     armed: true,
+    stateScope: 'isolated',
+    statePath: '/tmp/dsh-feishu-state.json',
     ...overrides,
   }
   const calls = { unbind: 0, reconnect: 0 }
@@ -61,6 +65,7 @@ function fakeDeps(overrides = {}) {
       getBoundSessionId: () => state.boundSessionId,
       getLastChatId: () => state.lastChatId,
       isArmed: () => state.armed,
+      getStateInfo: () => ({ scope: state.stateScope, path: state.statePath }),
       unbind: async () => {
         calls.unbind += 1
         state.boundSessionId = undefined
@@ -161,6 +166,9 @@ test('panel-rpc: valid envelope returns server-response with the status payload'
   assert.equal(payload.result.value.mode, 'on')
   assert.equal(payload.result.value.domain, 'feishu')
   assert.equal(payload.result.value.pairingMode, false)
+  assert.equal(payload.result.value.configured, true)
+  assert.equal(payload.result.value.stateScope, 'isolated')
+  assert.equal(payload.result.value.statePath, '/tmp/dsh-feishu-state.json')
   assert.equal(payload.result.value.boundSessionId, 'sess-123')
   assert.equal(payload.result.value.credentials.appIdRef, 'DSH_FEISHU_APP_ID')
   assert.equal(payload.result.value.credentials.appSecretConfigured, true)
@@ -251,6 +259,44 @@ test('panel-rpc: buildStatus derives pairingMode from an all-empty operator list
   const status = await buildStatus(deps)
   assert.equal(status.pairingMode, true)
   assert.deepEqual(status.operators.effective, [])
+})
+
+test('panel-rpc: buildStatus maps getStateInfo onto stateScope/statePath', async () => {
+  const status = await buildStatus(fakeDeps({ stateScope: 'shared', statePath: '/var/lib/dsh/feishu-state.json' }).deps)
+  assert.equal(status.stateScope, 'shared')
+  assert.equal(status.statePath, '/var/lib/dsh/feishu-state.json')
+})
+
+test('panel-rpc: configured is true only when all four conjuncts hold', async () => {
+  // Happy path: armed + both credentials + effective operators.
+  assert.equal((await buildStatus(fakeDeps().deps)).configured, true)
+
+  // Conjunct 1: not armed.
+  assert.equal((await buildStatus(fakeDeps({ armed: false }).deps)).configured, false)
+
+  // Conjunct 2: appId not configured.
+  {
+    const deps = fakeDeps().deps
+    deps.getCredentials = () => ({ appIdConfigured: false, appSecretConfigured: true, source: 'refs' })
+    assert.equal((await buildStatus(deps)).configured, false)
+  }
+
+  // Conjunct 3: appSecret not configured.
+  {
+    const deps = fakeDeps().deps
+    deps.getCredentials = () => ({ appIdConfigured: true, appSecretConfigured: false, source: 'refs' })
+    assert.equal((await buildStatus(deps)).configured, false)
+  }
+
+  // Conjunct 4: no effective operator (all three sources empty).
+  {
+    const deps = fakeDeps().deps
+    deps.getOperators = () => ({ config: [], paired: [], env: [] })
+    const status = await buildStatus(deps)
+    assert.deepEqual(status.operators.effective, [])
+    assert.equal(status.pairingMode, true)
+    assert.equal(status.configured, false)
+  }
 })
 
 test('panel-rpc: effectiveOperatorsOf unions, trims, and de-duplicates', () => {

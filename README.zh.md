@@ -289,6 +289,9 @@ dsh plugin --profile <name> remove @aiwayds/dsh-feishu
 | `resumeListStyle` | `"auto"` | `/resume` 列表：`auto`/`table`/`list` |
 | `backgroundPush` | `"off"` | 手机未绑定会话的完成推送（发到最后活跃的聊天）：`off` / `cron`（带 cron 投递或子代理结算通知的回合）/ `all`（所有回合结束）。环境变量覆盖：`DSH_FEISHU_BACKGROUND_PUSH` |
 | `roundButtons` | `"off"` | `on` 在运行中的过程卡加 ⛔ 停止按钮；冻结的结束卡永不渲染按钮；`off` 过程卡也无按钮——停止走 `/stop` 命令（自带确认卡）。环境变量覆盖：`DSH_FEISHU_ROUND_BUTTONS` |
+| `roundButtons` | `"off"` | round 卡底部的快捷按钮：`on` 在进行中卡渲染 ⛔ 停止、在结束卡渲染 ▶️ 继续；`off` 两个都不渲染——停止走 `/stop` 命令（自带确认卡）。环境变量覆盖：`DSH_FEISHU_ROUND_BUTTONS` |
+| `navbarEntry` | `"auto"` | round 卡 nav 入口显隐：`auto` 按运行时配置状态显示/隐藏 / `show` 总是显示 / `hide` 总是隐藏 |
+| `stateScope` | `"shared"` | 状态文件作用域：`shared` 用单一 `~/.dsh/dsh-feishu-state.json` / `isolated` 每个 dsh profile 一份；启动时决定，非 volatile |
 | `appIdRef` / `appSecretRef` | `DSH_FEISHU_APP_ID/SECRET` | credentials ref 名 |
 
 凭证解析优先级：patch 明文 > 环境变量 `DSH_FEISHU_APP_ID/SECRET` > credentials 服务。

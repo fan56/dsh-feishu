@@ -4,8 +4,11 @@
  * registered factory, and assert the whole mount contract against it:
  *
  * 1. The loader id is the package name; the factory returns { inject, apply }.
- * 2. `inject` names slots / locale / remote / remote.credentials / connection.
- * 3. apply() registers exactly the `plugins.row.config` slot under the
+ * 2. `inject` names slots / locale / remote / remote.credentials / connection /
+ *    configForms.
+ * 3. apply() registers the keyed `main` panel unconditionally and the
+ *    `sidebar.panellist` icon per the one-shot navbarEntry/configured decision,
+ *    beside the original `plugins.row.config` slot under the
  *    `<package>#<row id>` key the bundle patch declares.
  * 4. The page actions call `connection.rpc.call('/api', 'feishu/<ep>', …)`
  *    and throw on a `{ok:false}` envelope.
@@ -29,6 +32,7 @@ const source = await readFile(SRC, 'utf8')
 const HOT_KEYS = [
   'statusIntervalMs', 'bodySegmentChars', 'resumeListStyle', 'btwContextMessages',
   'backgroundPush', 'roundButtons', 'toolDetail', 'askRace', 'askRouterTakeover',
+  'navbarEntry',
 ]
 
 /** Evaluate the classic script and capture what it registers. */
@@ -92,6 +96,8 @@ function fakeCtx() {
       },
       register: (options, component) => {
         recorded.registrations.push(options)
+        recorded.components ??= {}
+        recorded.components[options.name] = component
         recorded.pageComponent = component
         return component
       },
@@ -133,12 +139,12 @@ test('client: registers exactly one loader entry under the package id', () => {
   assert.equal(captured.registrations[0].id, '@aiwayds/dsh-feishu')
 })
 
-test('client: the factory returns inject + apply; inject names all five services', () => {
+test('client: the factory returns inject + apply; inject names all services', () => {
   const { captured } = loadClient()
   const factoryResult = captured.registrations[0].factory(sandbox_require())
   assert.equal(typeof factoryResult.inject, 'object')
   assert.equal(typeof factoryResult.apply, 'function')
-  for (const service of ['slots', 'locale', 'remote', 'remote.credentials', 'connection']) {
+  for (const service of ['slots', 'locale', 'remote', 'remote.credentials', 'connection', 'configForms']) {
     assert.ok(factoryResult.inject.includes(service), `inject must include ${service}`)
   }
 })
@@ -159,17 +165,51 @@ function sandbox_require() {
   }
 }
 
-test('client: apply() registers the plugins.row.config slot under the row key', () => {
+test('client: apply() registers the row config slot and the main panel', async () => {
   const { captured } = loadClient()
   const ctx = fakeCtx()
   const factoryResult = captured.registrations[0].factory(sandbox_require())
   factoryResult.apply(ctx)
+  await new Promise(resolve => setTimeout(resolve, 0)) // let the one-shot navbar decision settle
   const registered = ctx.recorded.registrations
-  assert.equal(registered.length, 1)
-  assert.equal(registered[0].name, 'plugins.row.config')
-  assert.equal(registered[0].key, '@aiwayds/dsh-feishu#dsh-feishu')
-  assert.equal(registered[0].locale, 'dshFeishuPanel')
-  assert.deepEqual(ctx.recorded.slots, ['plugins.row.config'])
+  const row = registered.find(entry => entry.name === 'plugins.row.config')
+  assert.ok(row, 'row config registration present')
+  assert.equal(row.key, '@aiwayds/dsh-feishu#dsh-feishu')
+  assert.equal(row.locale, 'dshFeishuPanel')
+  const main = registered.find(entry => entry.name === 'main')
+  assert.ok(main, 'main panel registration present')
+  assert.equal(main.key, 'dsh-feishu')
+  assert.ok(ctx.recorded.slots.includes('plugins.row.config'))
+  assert.ok(ctx.recorded.slots.includes('main'))
+})
+
+test('client: sidebar icon follows navbarEntry/configured (one-shot)', async () => {
+  async function decide(navbarEntry, configured, statusFails = false) {
+    const { captured } = loadClient()
+    const ctx = fakeCtx()
+    if (statusFails) {
+      ctx.connection.rpc.call = async () => { throw new Error('status down') }
+    } else {
+      const base = ctx.connection.rpc.call
+      ctx.connection.rpc.call = async (...args) => {
+        const envelope = await base(...args)
+        if (args[1] === 'feishu/status' && envelope?.ok && envelope.value) {
+          return { ...envelope, value: { ...envelope.value, configured } }
+        }
+        return envelope
+      }
+    }
+    const snapshot = { value: { navbarEntry }, revision: 1, status: 'ready' }
+    ctx.configForms = { get: () => ({ getSnapshot: () => snapshot, subscribe: () => () => {}, mutate: async () => true }) }
+    captured.registrations[0].factory(sandbox_require()).apply(ctx)
+    await new Promise(resolve => setTimeout(resolve, 0))
+    return ctx.recorded.registrations.find(entry => entry.name === 'sidebar.panellist')
+  }
+  assert.ok(await decide('show', true), 'show always registers')
+  assert.equal(await decide('hide', false), undefined, 'hide never registers')
+  assert.equal(await decide('auto', true), undefined, 'auto hides when configured')
+  assert.ok(await decide('auto', false), 'auto shows when not configured')
+  assert.ok(await decide('auto', true, true), 'status failure fails open')
 })
 
 test('client: apply() registers dictionaries and a stylesheet effect', () => {
@@ -187,6 +227,9 @@ test('client: the row action rpc hits /api + feishu/<endpoint> with an empty pay
   const factoryResult = captured.registrations[0].factory(sandbox_require())
   factoryResult.apply(ctx)
   const actions = ctx.recorded.registrations[0].inject()
+  // apply() fires a one-shot internal status read for the navbar decision;
+  // clear it so this assertion counts only the explicit action call below.
+  ctx.recorded.rpc.length = 0
   const status = await actions.rpc('status')
   assert.equal(status.armed, true)
   assert.equal(ctx.recorded.rpc.length, 1)
@@ -229,7 +272,7 @@ test('client: view=summary returns a STRING, not an element', () => {
   const ctx = fakeCtx()
   const factoryResult = captured.registrations[0].factory(sandbox_require())
   factoryResult.apply(ctx)
-  const RowPage = ctx.recorded.pageComponent
+  const RowPage = ctx.recorded.components['plugins.row.config']
   assert.equal(typeof RowPage, 'function')
   const summary = RowPage({ t: (key) => key, view: 'summary', actions: {} })
   assert.equal(typeof summary, 'string', 'summary view must be a string')
@@ -240,7 +283,7 @@ test('client: a missing form renders the degraded page without throwing', () => 
   const ctx = fakeCtx()
   const factoryResult = captured.registrations[0].factory(sandbox_require())
   factoryResult.apply(ctx)
-  const component = ctx.recorded.pageComponent
+  const component = ctx.recorded.components['plugins.row.config']
   assert.notEqual(component, undefined, 'registration must expose the page component')
   const element = component({ t: (key) => key, view: 'page', form: undefined, actions: { rpc: async () => ({}) } })
   assert.notEqual(element, null)

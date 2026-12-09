@@ -50,6 +50,26 @@ All notable changes to dsh-feishu are documented here. The format follows
 
 ### Removed
 - **`shouldEmbedRoundText` and the per-round `💬 Round 回复` embed.** `bodySegmentChars` is now only the fallback body-segmentation threshold, no longer an embed ceiling; `roundButtons` only controls the live card's ⛔ 停止 (the frozen end-of-turn card carries no buttons).
+## [0.21.0] - 2026-12-09
+
+### Added
+- **`navbarEntry` config key (`auto` | `show` | `hide`, default `auto`).** Controls the round card's nav-entry visibility: `auto` shows or hides the entry by the runtime configured state, `show` always shows it and `hide` always hides it. Live-editable (`.volatile()`).
+- **`stateScope` config key (`shared` | `isolated`, default `shared`).** Decides where the bot state file lives: `shared` keeps the single `~/.dsh/dsh-feishu-state.json`, `isolated` uses one state file per dsh profile (`<profile dir>/dsh-feishu-state.json`). Decided at startup (non-volatile); an isolated store never absorbs the legacy/global state and starts empty. Invalid values are rejected with a dsh-feishu validation error.
+
+### Changed
+- **Panel status now reports `configured`, `stateScope` and `statePath`.** `configured` is true only when the bot is armed, both credentials are present and at least one effective operator exists; the scope/path fields expose the resolved state-store location to the settings page.
+- **Settings docs synced to the 15-key list.** README, README.zh and the `dsh-feishu-config` skill now document both new keys.
+
+### Tests
+- 655 unit tests pass, 0 fail; clean typecheck. FEATURE evidence for the three `stateScope` behaviors (default shared, isolated path + real separation, invalid-value rejection with a pre-change baseline) is kept outside the repo under the proof home.
+
+## [0.20.0] - 2026-12-09
+
+### Added
+- **Plugin settings page for web and desktop.** The client half (`dsh.client.platform: web`) adds a settings page in both profiles: non-credential config keys are read and written through the settings service, credentials are written through the credentials service, the bot's runtime state (operators / credential presence / pairing mode) is shown read-only, and two actions — 「解绑当前会话」 and 「强制重连」 — are available. A panel RPC serves the read-only status behind the page.
+
+### Tests
+- 578 unit tests pass, 0 fail (new config-live, panel-rpc and client cases); clean typecheck. Real-dsh boot smoke passed and the web-profile compatibility e2e passed 15/15.
 
 ## [0.19.1] - 2026-12-08
 

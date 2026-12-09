@@ -35,6 +35,8 @@
 void (function feishuPanel() {
   /** Package name; also the id this Client artifact registers its factory under. */
   const PACKAGE = '@aiwayds/dsh-feishu'
+  /** Sidebar entry id and keyed `main` panel key for the standalone settings page. */
+  const PANEL_ID = 'dsh-feishu'
   /** `plugins.row.config` key: `<package name>#<row id>` (bundle patch entry id). */
   const ROW_KEY = `${PACKAGE}#dsh-feishu`
   /** Locale dictionary namespace owned by this page. */
@@ -123,6 +125,11 @@ void (function feishuPanel() {
     confirmHint: '再次点击以确认',
     on: '开',
     off: '关',
+    panel: '飞书机器人',
+    navbarEntryRow: '导航栏配置入口',
+    stateScopeRow: '运行态作用域',
+    configuredYes: '已配置',
+    configuredNo: '未配置',
   }
 
   /** English copy (sentence case). */
@@ -200,6 +207,11 @@ void (function feishuPanel() {
     confirmHint: 'Click again to confirm',
     on: 'On',
     off: 'Off',
+    panel: 'Feishu Bot',
+    navbarEntryRow: 'Navbar config entry',
+    stateScopeRow: 'State scope',
+    configuredYes: 'Configured',
+    configuredNo: 'Not configured',
   }
 
   /** Scoped stylesheet; text/borders read host theme tokens. */
@@ -375,6 +387,14 @@ void (function feishuPanel() {
             h('span', { className: 'fsr-dd' }, String(status.domain)),
             h('span', { className: 'fsr-dt' }, t('pairingMode')),
             h('span', { className: 'fsr-dd' }, status.pairingMode === true ? t('pairingModeOn') : t('pairingModeOff')),
+            h('span', { className: 'fsr-dt' }, 'configured'),
+            h('span', { className: 'fsr-dd' }, status.configured === true
+              ? h('span', { className: 'fsr-ok' }, t('configuredYes'))
+              : h('span', { className: 'fsr-no' }, t('configuredNo'))),
+            h('span', { className: 'fsr-dt' }, t('stateScopeRow')),
+            h('span', { className: 'fsr-dd' }, String(status.stateScope)),
+            h('span', { className: 'fsr-dt' }, 'statePath'),
+            h('span', { className: 'fsr-dd fsr-code' }, String(status.statePath)),
             ops === null ? null : [
               h('span', { className: 'fsr-dt', key: 'ops-dt' }, t('operators')),
               h('dd', { className: 'fsr-dd', key: 'ops-dd' },
@@ -478,6 +498,7 @@ void (function feishuPanel() {
         return h('section', { className: 'fsr-card' },
           h('h4', { className: 'fsr-title' }, t('sectionConfig')),
           h('p', { className: 'fsr-status' }, t('configHint')),
+          enumField('navbarEntry', t('navbarEntryRow'), ['auto', 'show', 'hide']),
           numberField('statusIntervalMs', t('statusIntervalMs'), 5000, 600000),
           numberField('bodySegmentChars', t('bodySegmentChars'), 500, 30000),
           enumField('resumeListStyle', t('resumeListStyle'), ['auto', 'table', 'list']),
@@ -633,6 +654,7 @@ void (function feishuPanel() {
             ? [
                 h(ReadOnlyRow, { key: 'ro-mode', t: tBound, label: tBound('modeRow'), value: String(formValue.mode ?? 'on') }),
                 h(ReadOnlyRow, { key: 'ro-domain', t: tBound, label: tBound('domainRow'), value: String(formValue.domain ?? 'feishu') }),
+                h(ReadOnlyRow, { key: 'ro-state-scope', t: tBound, label: tBound('stateScopeRow'), value: String(formValue.stateScope ?? 'shared') }),
                 h(ReadOnlyRow, { key: 'ro-operators', t: tBound, label: tBound('operatorsRow'), value: Array.isArray(formValue.operators) ? formValue.operators.join(', ') : String(formValue.operators ?? '') }),
                 h(ReadOnlyRow, { key: 'ro-refs', t: tBound, label: tBound('refRow'), value: `${formValue.appIdRef ?? DEFAULT_APP_ID_REF} / ${formValue.appSecretRef ?? DEFAULT_APP_SECRET_REF}` }),
               ]
@@ -654,8 +676,61 @@ void (function feishuPanel() {
             : null)
       }
 
+      /**
+       * Sidebar glyph for the standalone page entry: a primitives icon when
+       * one is served, otherwise an inline chat bubble at the requested edge.
+       */
+      function PanelIcon({ size }) {
+        const edge = typeof size === 'number' && Number.isFinite(size) ? size : 20
+        const Icon = primitives === undefined
+          ? undefined
+          : (primitives.IconFeishu ?? primitives.IconChat ?? primitives.IconMessage)
+        if (typeof Icon === 'function') return h(Icon, { size: edge })
+        return h('svg', {
+          width: edge,
+          height: edge,
+          viewBox: '0 0 24 24',
+          fill: 'none',
+          stroke: 'currentColor',
+          strokeWidth: 2,
+          strokeLinecap: 'round',
+          strokeLinejoin: 'round',
+          'aria-hidden': true,
+        },
+          h('path', { d: 'M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z' }),
+          h('path', { d: 'M8 10h.01M12 10h.01M16 10h.01' }))
+      }
+
+      /**
+       * Occupant for the keyed `main` slot. `props.formSource` is a
+       * ConfigForm-like (`getSnapshot`/`subscribe`/`mutate`) projected by the
+       * host's `inject()`. Subscribe to it and hand RowPage the same
+       * `{ state, mutate }` shape the Plugins page builds. Without a source,
+       * pass `form: undefined` so RowPage's existing configUnavailable
+       * fallback renders — never a throw.
+       */
+      function PanelPage(props) {
+        const formSource = props.formSource
+        const [snapshot, setSnapshot] = useState(() => {
+          if (formSource === undefined || typeof formSource.getSnapshot !== 'function') return undefined
+          try { return formSource.getSnapshot() } catch { return undefined }
+        })
+        useEffect(() => {
+          if (formSource === undefined || typeof formSource.subscribe !== 'function') {
+            setSnapshot(undefined)
+            return undefined
+          }
+          setSnapshot(formSource.getSnapshot())
+          return formSource.subscribe(() => setSnapshot(formSource.getSnapshot()))
+        }, [formSource])
+        const form = formSource === undefined || snapshot === undefined
+          ? undefined
+          : { state: snapshot, mutate: (ops, revision) => formSource.mutate(ops, revision) }
+        return RowPage({ ...props, form, view: 'page' })
+      }
+
       /** Required browser services. */
-      const inject = ['slots', 'locale', 'remote', 'remote.credentials', 'connection']
+      const inject = ['slots', 'locale', 'remote', 'remote.credentials', 'connection', 'configForms']
 
       /** Register the row page, its dictionaries and its stylesheet. */
       function apply(ctx) {
@@ -701,6 +776,51 @@ void (function feishuPanel() {
           locale: NS,
           inject: () => actions,
         }, RowPage))
+
+        // Standalone settings page: the host projects this plugin's ConfigForm
+        // through `configForms`. A pre-0.20 host without the service yields
+        // `undefined`; RowPage then renders its configUnavailable fallback.
+        let formSource
+        try {
+          formSource = ctx.configForms === undefined ? undefined : ctx.configForms.get('dsh-feishu')
+        } catch {
+          formSource = undefined
+        }
+        ctx.slots.inject('main', () => ctx.slots.register({
+          name: 'main',
+          key: PANEL_ID,
+          locale: NS,
+          inject: () => ({ ...actions, formSource }),
+        }, PanelPage))
+
+        // Navbar entry: ONE decision, frozen for this apply lifecycle, no poll.
+        // 'show' registers; 'hide' never does; 'auto' registers only while the
+        // bot is not fully configured; a failed status read fails open.
+        void (async () => {
+          let register = true
+          try {
+            const status = await rpc('status')
+            let navbarEntry = 'auto'
+            try {
+              navbarEntry = formSource?.getSnapshot?.()?.value?.navbarEntry ?? 'auto'
+            } catch {
+              navbarEntry = 'auto'
+            }
+            if (navbarEntry === 'show') register = true
+            else if (navbarEntry === 'hide') register = false
+            else register = status?.configured !== true
+          } catch {
+            register = true
+          }
+          if (!register) return
+          ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
+            name: 'sidebar.panellist',
+            id: PANEL_ID,
+            order: 20,
+            label: () => t('panel'),
+            locale: NS,
+          }, PanelIcon))
+        })().catch(() => {})
       }
 
       return { inject, apply }

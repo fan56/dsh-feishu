@@ -58,8 +58,14 @@ export interface PanelStatus {
   domain: 'feishu' | 'lark'
   /** True when the bot armed with an empty admin list (pairing mode). */
   pairingMode: boolean
+  /** Fully usable: armed, both credentials present, and ≥1 effective operator. */
+  configured: boolean
   operators: OperatorCounts
   credentials: CredentialStatus
+  /** Which state-store scope the host is running with. */
+  stateScope: 'shared' | 'isolated'
+  /** Resolved state-store path for that scope. */
+  statePath: string
   boundSessionId: string | undefined
   lastChatId: string | undefined
   ts: number
@@ -86,6 +92,8 @@ export interface PanelRpcDeps {
   getLastChatId(): string | undefined
   /** Whether the bot is armed right now. */
   isArmed(): boolean
+  /** State-store scope and resolved path (the host half owns resolution). */
+  getStateInfo(): { scope: 'shared' | 'isolated'; path: string }
   /** Unbind: clear the persisted bound session and release the binder. */
   unbind(): Promise<void>
   /** Force reconnect: dispose the running bot and try to arm again. */
@@ -173,16 +181,19 @@ export async function buildStatus(deps: PanelRpcDeps): Promise<PanelStatus> {
   const credentials = await deps.getCredentials()
   const boundSessionId = deps.getBoundSessionId()
   const armed = deps.isArmed()
+  const state = deps.getStateInfo()
+  const effective = effectiveOperatorsOf(ops)
   return {
     armed,
     mode: cfg.mode,
     domain: cfg.domain,
     pairingMode: armed && ops.paired.length === 0 && ops.config.length === 0 && ops.env.length === 0,
+    configured: armed && credentials.appIdConfigured === true && credentials.appSecretConfigured === true && effective.length > 0,
     operators: {
       config: [...ops.config],
       paired: [...ops.paired],
       env: [...ops.env],
-      effective: effectiveOperatorsOf(ops),
+      effective,
     },
     credentials: {
       appIdConfigured: credentials.appIdConfigured,
@@ -191,6 +202,8 @@ export async function buildStatus(deps: PanelRpcDeps): Promise<PanelStatus> {
       appSecretRef: cfg.appSecretRef,
       source: credentials.source,
     },
+    stateScope: state.scope,
+    statePath: state.path,
     boundSessionId,
     lastChatId: deps.getLastChatId(),
     ts: (deps.now ?? Date.now)(),

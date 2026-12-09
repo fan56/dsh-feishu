@@ -311,6 +311,8 @@ Known tradeoffs:
 | `toolDetail` | `"off"` | Tool-argument digest on the activity line of the process card: `off` keeps the name-only line; `brief` folds the raw arguments JSON to one clipped line (80 chars); `full` keeps the multi-line shape, clipped at 600 chars. Env override: `DSH_FEISHU_TOOL_DETAIL` |
 | `askRace` | `true` | Race the Feishu ask/approval card against the downstream (GUI) surface for bound sessions: the first answer wins and the loser's card is withdrawn; `false` restores the legacy tail-registered, claim-and-consume behaviour byte-for-byte. Env override: `DSH_FEISHU_ASK_RACE` |
 | `askRouterTakeover` | `false` | Escape hatch for an unpatched `dsh-ask-router`: when an `askSurfaces` service is present and `askRace` is on, `true` skips `router.register` and races on the standalone waterfall instead, so the two never stack a second card; `false` keeps today's router path. Env override: `DSH_FEISHU_ASK_ROUTER_TAKEOVER` |
+| `navbarEntry` | `"auto"` | Nav-entry visibility on the round card: `auto` shows or hides the entry by the runtime configured state, `show` always shows it, `hide` always hides it |
+| `stateScope` | `"shared"` | State-file scope: `shared` keeps the single `~/.dsh/dsh-feishu-state.json`; `isolated` uses one state file per dsh profile. Decided at startup (non-volatile) |
 | `appIdRef` / `appSecretRef` | `DSH_FEISHU_APP_ID/SECRET` | credentials ref names |
 
 Credential resolution order: plaintext in patch > `DSH_FEISHU_APP_ID/SECRET` env

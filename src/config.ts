@@ -93,18 +93,31 @@ export interface Config {
    * second card. Override: DSH_FEISHU_ASK_ROUTER_TAKEOVER.
    */
   askRouterTakeover?: boolean
+  /**
+   * Nav-entry visibility on the round card (default `auto`): `auto` shows or
+   * hides the entry by the runtime configured state; `show` always shows it,
+   * `hide` always hides it.
+   */
+  navbarEntry?: 'auto' | 'show' | 'hide'
+  /**
+   * State-file scope (default `shared`): `shared` keeps today's single
+   * `~/.dsh/dsh-feishu-state.json`; `isolated` uses one state file per dsh
+   * profile. Decided at startup — deliberately NOT volatile.
+   */
+  stateScope?: 'shared' | 'isolated'
 }
 
 /**
  * Runtime schema for {@link Config} (cordis validates the patch config with it).
  *
- * Volatile policy (dsh 0.1.7 settings projection): the nine presentation and
- * behaviour keys below are `.volatile()` — the host projects them onto the
- * plugin settings page as live-editable fields and hands apply() live refs,
- * so a page write lands without a restart. Identity keys (mode/domain/
- * operators), the plaintext escape hatch (appId/appSecret) and the
- * credentials ref names are deliberately NOT volatile: they decide whether
- * the bot arms at all, and dsh-settings refuses non-volatile paths on every
+ * Volatile policy (dsh 0.1.7 settings projection): the ten presentation and
+ * behaviour keys below (including `navbarEntry`) are `.volatile()` — the host
+ * projects them onto the plugin settings page as live-editable fields and
+ * hands apply() live refs, so a page write lands without a restart. Identity
+ * keys (mode/domain/operators), the plaintext escape hatch (appId/appSecret),
+ * the credentials ref names and `stateScope` are deliberately NOT volatile:
+ * they decide whether the bot arms at all (and `stateScope` fixes the state
+ * file path at startup), and dsh-settings refuses non-volatile paths on every
  * live write.
  */
 export const Config = z.object({
@@ -124,6 +137,8 @@ export const Config = z.object({
   toolDetail: z.union([z.const('off'), z.const('brief'), z.const('full')]).default('off').volatile(),
   askRace: z.boolean().default(true).volatile(),
   askRouterTakeover: z.boolean().default(false).volatile(),
+  navbarEntry: z.union([z.const('auto'), z.const('show'), z.const('hide')]).default('auto').volatile(),
+  stateScope: z.union([z.const('shared'), z.const('isolated')]).default('shared'),
 }) as unknown as z<Config>
 
 /**
@@ -188,6 +203,7 @@ export function liveConfig(config: Config): LiveConfig {
     'mode', 'domain', 'operators', 'appId', 'appSecret', 'appIdRef', 'appSecretRef',
     'statusIntervalMs', 'bodySegmentChars', 'resumeListStyle', 'btwContextMessages',
     'backgroundPush', 'roundButtons', 'toolDetail', 'askRace', 'askRouterTakeover',
+    'navbarEntry', 'stateScope',
   ] as const
   const view = {} as ResolvedConfig
   for (const key of KEYS) {
@@ -217,12 +233,15 @@ export interface ResolvedConfig {
   readonly toolDetail: 'off' | 'brief' | 'full'
   readonly askRace: boolean
   readonly askRouterTakeover: boolean
+  readonly navbarEntry: 'auto' | 'show' | 'hide'
+  readonly stateScope: 'shared' | 'isolated'
 }
 
 const CONFIG_KEYS: ReadonlySet<string> = new Set([
   'mode', 'domain', 'operators', 'appId', 'appSecret', 'appIdRef', 'appSecretRef',
   'statusIntervalMs', 'bodySegmentChars', 'resumeListStyle', 'btwContextMessages',
   'backgroundPush', 'roundButtons', 'toolDetail', 'askRace', 'askRouterTakeover',
+  'navbarEntry', 'stateScope',
 ])
 
 function envString(env: NodeJS.ProcessEnv, key: string): string | undefined {
@@ -282,6 +301,14 @@ export function resolveConfig(config: Config | undefined, env: NodeJS.ProcessEnv
   const toolDetail = toolDetailValue ?? 'off'
   const askRace = config?.askRace ?? envBoolean(env, 'DSH_FEISHU_ASK_RACE') ?? true
   const askRouterTakeover = config?.askRouterTakeover ?? envBoolean(env, 'DSH_FEISHU_ASK_ROUTER_TAKEOVER') ?? false
+  const navbarEntry = config?.navbarEntry ?? 'auto'
+  if (navbarEntry !== 'auto' && navbarEntry !== 'show' && navbarEntry !== 'hide') {
+    throw new Error('dsh-feishu: navbarEntry must be one of "auto", "show", "hide"')
+  }
+  const stateScope = config?.stateScope ?? 'shared'
+  if (stateScope !== 'shared' && stateScope !== 'isolated') {
+    throw new Error('dsh-feishu: stateScope must be one of "shared", "isolated"')
+  }
   const configAppId = config?.appId?.trim()
   const configAppSecret = config?.appSecret?.trim()
   // DSH_FEISHU_OPERATORS (comma-separated open_ids) EXTENDS the config list —
@@ -322,5 +349,7 @@ export function resolveConfig(config: Config | undefined, env: NodeJS.ProcessEnv
     toolDetail,
     askRace,
     askRouterTakeover,
+    navbarEntry,
+    stateScope,
   })
 }

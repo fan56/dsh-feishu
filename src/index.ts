@@ -39,7 +39,7 @@ import { Config, liveConfig, projectLiveConfig, readConfigValue, resolveConfig, 
 import { registerPanelRpc, type PanelRpcDeps } from './panel-rpc.ts'
 import { LarkClient } from './lark-client.ts'
 import { runOnboard, type AskSeam, type CredentialsSource } from './onboard.ts'
-import { StateStore } from './state-store.ts'
+import { resolveStatePath, StateStore } from './state-store.ts'
 
 export const name = 'dsh-feishu'
 
@@ -229,7 +229,7 @@ const SKILL_RESOURCE_BASE = {
 const SKILL_INVOCATION = { modelInvocable: true, userInvocable: true } as const
 
 /** Routing description; must stay identical to the SKILL.md frontmatter (asserted in tests). */
-const SKILL_DESCRIPTION = 'dsh 飞书机器人插件（@aiwayds/dsh-feishu）使用与配置指南。凡涉及飞书/Lark 接入、机器人申请/创建、手机端控制 dsh、卡片交互、后台推送，或要配置 feishu 时先读本指南：首次配置优先引导桌面 TUI 运行 /feishu-onboard（扫码一键创建应用并自动写入凭据与 operators）；手动路径见指南：cordis.patch.yml 挂载块 config: 段 13 键（mode/domain/operators/appId/appSecret/凭据 refs/statusIntervalMs/bodySegmentChars/resumeListStyle/btwContextMessages/backgroundPush）、DSH_FEISHU_* 环境变量、ask_user_question 配置向导、operators 空=配对模式（首个私聊者点卡成为管理员）、dsh-feishu-state.json 是运行态非配置。触发词：飞书、feishu、lark、机器人、operators、配对、绑定、backgroundPush。'
+const SKILL_DESCRIPTION = 'dsh 飞书机器人插件（@aiwayds/dsh-feishu）使用与配置指南。凡涉及飞书/Lark 接入、机器人申请/创建、手机端控制 dsh、卡片交互、后台推送，配置 feishu 时先读：首次配置先桌面 TUI 运行 /feishu-onboard（扫码建应用并自动写入凭据与 operators）；手动见：cordis.patch.yml 挂载块 config: 段 15 键（mode/domain/operators/appId/appSecret/凭据 refs/statusIntervalMs/bodySegmentChars/resumeListStyle/btwContextMessages/backgroundPush/navbarEntry/stateScope）、DSH_FEISHU_* 环境变量、ask_user_question 配置向导、operators 空=配对模式（首聊者点卡成管理员）、dsh-feishu-state.json 是运行态非配置。触发词：飞书、feishu、lark、机器人、operators、配对、绑定、backgroundPush。'
 
 const SKILL_CANDIDATE: SkillCandidate = {
   name: SKILL_PROVIDER_NAME,
@@ -352,7 +352,7 @@ export function apply(ctx: Context, config: Config = {}): void {
   // guide — which matters most exactly when the bot is not configured yet.
   ctx.skills.registerProvider(() => skillProvider)
 
-  // Live config (0.1.7 volatile projection): the nine `.volatile()` keys can
+  // Live config (0.1.7 volatile projection): the ten `.volatile()` keys can
   // be rewritten from the plugin settings page while this process runs, and
   // the host hands apply() live refs for them. `cfgNow()` re-resolves on
   // every call; `live.view` is the getter façade the bot reads, so its 18
@@ -363,7 +363,7 @@ export function apply(ctx: Context, config: Config = {}): void {
   let policy: ResolvedConfig
   let live: LiveConfig
   try {
-    // The 0.1.7 host hands the nine `.volatile()` keys as LIVE REFS
+    // The 0.1.7 host hands the ten `.volatile()` keys as LIVE REFS
     // (`{ get() }`), not plain values. resolveConfig validates plain values,
     // so project the patch config first — folding refs to their current
     // values — and resolve THAT. Before 0.20 this line ran resolveConfig on
@@ -382,7 +382,10 @@ export function apply(ctx: Context, config: Config = {}): void {
   // command persist through it even while the bot never arms (construction
   // itself is safe without any backing file — the store then serves the
   // in-memory copy and persists from the first successful write on).
-  const store = new StateStore(ctx)
+  // stateScope is non-volatile: the state-file path is fixed at startup.
+  const stateScope = policy.stateScope
+  const statePath = resolveStatePath(ctx, stateScope)
+  const store = new StateStore(ctx, { stateScope })
 
   // Arm lifecycle shared by startup and the onboard hot-activation.
   let bot: FeishuBot | undefined
@@ -614,6 +617,7 @@ export function apply(ctx: Context, config: Config = {}): void {
     getBoundSessionId: () => store.get().boundSessionId,
     getLastChatId: () => store.get().lastChatId,
     isArmed: () => armed,
+    getStateInfo: () => ({ scope: stateScope, path: statePath }),
     unbind: async () => {
       // Clear the persisted binding first (the durable record), then detach
       // the live binder — an absent live handle must not skip the store write.

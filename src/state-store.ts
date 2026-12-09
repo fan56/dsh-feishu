@@ -1,7 +1,8 @@
 /**
  * Persisted bot state (bound session, think-display preference, last chat,
  * pairing admins) — a small JSON file in the dsh home
- * (`<dsh home>/dsh-feishu-state.json`).
+ * (`<dsh home>/dsh-feishu-state.json`), or in the current profile's directory
+ * (`<profile dir>/dsh-feishu-state.json`) under `stateScope: 'isolated'`.
  *
  * Why not the settings service (the pre-0.1.7 backend): dsh 0.1.7 replaced
  * the settings registry with plugin `static Config` projections where ONLY
@@ -117,8 +118,20 @@ export interface StateStoreLogger {
 
 /** Constructor options — tests inject an explicit `path` to stay off the real home. */
 export interface StateStoreOptions {
-  /** Full state-file path. Default: `<dsh home>/dsh-feishu-state.json`. */
+  /**
+   * Full state-file path. Default: {@link resolveStatePath} for `stateScope`
+   * (shared → `<dsh home>/dsh-feishu-state.json`, isolated →
+   * `<profile dir>/dsh-feishu-state.json`).
+   */
   path?: string
+  /**
+   * Where the state file lives (default `shared`):
+   * `shared` → the dsh home; `isolated` → the current profile's directory when
+   * the context carries one, degrading to the shared path otherwise. Only
+   * `shared` may absorb the legacy/global settings state — an isolated store
+   * always starts empty.
+   */
+  stateScope?: 'shared' | 'isolated'
   /**
    * Where the legacy-absorption summary lines go. Default: the plugin
    * context's logger when it carries one, else silent — a store built with a
@@ -156,6 +169,22 @@ export function resolveDshHome(ctx?: Context): string {
       : fromEnv
   }
   return join(homedir(), '.dsh')
+}
+
+/**
+ * Resolve the state-file path for the requested scope. `shared` keeps the
+ * historical `<dsh home>/dsh-feishu-state.json` location; `isolated` puts the
+ * file in the current profile's directory so separate profiles do not share
+ * bound sessions, pairing claims or mute lists. A context without a usable
+ * `profileContext.dir` (tests, minimal hosts, the default profile) degrades
+ * to the shared path rather than guessing.
+ */
+export function resolveStatePath(ctx: Context | undefined, scope: 'shared' | 'isolated'): string {
+  if (scope === 'isolated') {
+    const dir = (ctx as { profileContext?: { dir?: unknown } } | undefined)?.profileContext?.dir
+    if (typeof dir === 'string' && dir !== '') return join(dir, STATE_FILENAME)
+  }
+  return join(resolveDshHome(ctx), STATE_FILENAME)
 }
 
 /**
@@ -420,15 +449,20 @@ async function readLegacyState(home: string): Promise<LegacyScan | undefined> {
 export class StateStore {
   private memory: BotState = { ...DEFAULT_STATE }
   private readonly path: string
-  /** The directory the state file (and the legacy document) live in. */
+  /** The directory the state file (and, for shared scope, the legacy document) live in. */
   private readonly home: string
+  /** Shared stores may absorb the legacy/global settings; isolated ones start empty. */
+  private readonly stateScope: 'shared' | 'isolated'
   private readonly logger: StateStoreLogger
   private readonly loading: Promise<void>
   private writes: Promise<void> = Promise.resolve()
 
   constructor(ctx: Context, options: StateStoreOptions = {}) {
-    this.path = options.path ?? join(resolveDshHome(ctx), STATE_FILENAME)
-    this.home = options.path !== undefined ? dirname(options.path) : resolveDshHome(ctx)
+    this.stateScope = options.stateScope ?? 'shared'
+    this.path = options.path ?? resolveStatePath(ctx, this.stateScope)
+    // dirname(path) keeps an injected path's directory intact and equals the
+    // resolved home for both scopes' default paths.
+    this.home = dirname(this.path)
     this.logger = options.logger ?? contextLogger(ctx)
     this.loading = this.load()
   }
@@ -514,6 +548,10 @@ export class StateStore {
       }
       return
     }
+    // An isolated store must never inherit the global/legacy state: it starts
+    // empty in its own profile directory. Only the shared store absorbs the
+    // 0.1.5 settings remnants (including with a test-injected path).
+    if (this.stateScope !== 'shared') return
     const legacy = await readLegacyState(this.home)
     if (legacy === undefined) return // fresh install — nothing to absorb, nothing to say
     if (legacy.state !== undefined) {
