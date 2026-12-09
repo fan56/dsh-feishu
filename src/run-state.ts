@@ -119,6 +119,20 @@ export interface RunState {
   lastRoundOutputTokens: number | undefined
   /** Text blocks of the round that just settled — its verbatim body card. */
   lastRoundText: string
+  /**
+   * Latest user prompt of the current turn (from `user/message` with a
+   * `user`/`steering` source) — the accumulating card's header line. A new
+   * message overwrites the previous one (mid-turn steer included); non-human
+   * sources (`goal`, `tool`, `plugin`, …) never reach it.
+   */
+  userPrompt: string | undefined
+  /**
+   * Every non-empty assistant reply of the current turn, in settlement order.
+   * Unlike `lastRoundText` (cleared per round) these survive to the end of
+   * the turn so one accumulating card can show every round in its own folded
+   * panel. `round` is the 1-based settlement count.
+   */
+  roundReplies: readonly { readonly round: number; readonly text: string; readonly durationMs: number }[]
   /** Epoch ms of the latest reasoning delta (the thinking phase marker). */
   thinkingSince: number | undefined
   /** Raw reasoning buffer (capped) — tail source when think display is on. */
@@ -200,6 +214,8 @@ export function initialRunState(toolDetail: ToolDetail = 'off'): RunState {
     lastRoundFirstTokenMs: undefined,
     lastRoundOutputTokens: undefined,
     lastRoundText: '',
+    userPrompt: undefined,
+    roundReplies: [],
     thinkingSince: undefined,
     reasoningBuffer: '',
     textBuffer: '',
@@ -244,6 +260,10 @@ function beginTurn(state: RunState, time: number): void {
   state.roundStartedAt = time
   state.lastRoundDurationMs = undefined
   state.lastRoundText = ''
+  state.userPrompt = undefined
+  state.roundReplies = []
+  // The accumulating card keeps every settled reply and the turn's latest
+  // prompt across round boundaries — only the per-round live fields reset.
   state.thinkingSince = undefined
   state.reasoningBuffer = ''
   state.textBuffer = ''
@@ -571,6 +591,18 @@ export function foldBoundEvent(state: RunState, event: SessionEvent): RunState {
       endTurn(state, event.time, reason ?? 'unknown')
       break
     }
+    case 'user/message': {
+      // Only genuine human input drives the card header. Non-human sources
+      // (`goal`, `tool`, `plugin`, `user-question-reply`, …) are background
+      // traffic and must never replace the operator's latest prompt.
+      const data = rec(event.data)
+      const kind = rec<{ kind?: unknown }>(data.source).kind
+      if (kind === 'user' || kind === 'steering') {
+        const text = textOfContent(data.content)
+        if (text !== '') state.userPrompt = text
+      }
+      break
+    }
     case 'assistant/message': {
       const text = assistantTextOf(event.data)
       if (text !== '') state.lastAssistantLine = lastNonBlankLine(text)
@@ -596,6 +628,15 @@ export function foldBoundEvent(state: RunState, event: SessionEvent): RunState {
       state.lastRoundOutputTokens = outputTokensOf(event.data)
       state.roundStartedAt = event.time
       state.rounds += 1
+      // Record every non-empty reply for the accumulating card. Empty-text
+      // rounds (pure tool calls) are skipped — they have nothing to unfold.
+      if (text !== '') {
+        state.roundReplies = [...state.roundReplies, {
+          round: state.rounds,
+          text,
+          durationMs: state.lastRoundDurationMs,
+        }]
+      }
       // A landed message proves the request round-tripped — clear retry and
       // thinking markers (dsh emits no retry-cleared event).
       state.retries = 0

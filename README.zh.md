@@ -14,12 +14,12 @@
 
 - **一条命令完成接入**：桌面端 `/feishu-onboard` —— 扫码创建应用、自动写入凭证与管理员、热激活免重启
 - **自助配对**：白名单为空时，第一个私聊者点一下确认卡即成为管理员
-- **Round 卡实时直播**：每个 LLM 往返一张卡——当前状态（🤔 thinking / 🔧 工具 / ⏳ 子代理）、
-  工具调用、生成中的正文尾行，**5 秒伪流式**刷新
-- **回复长在 Round 卡里**：轮次落定时，该轮回答直接嵌进你正盯着的那张卡——`💬 Round 回复`
-  段落在统计 footer 正上方——不再是夹在两张状态卡之间容易漏看的独立消息
-  （超过一个正文段的超长回答仍单独成卡发出）
-- **Round 卡快捷按钮**：turn 进行中是 ⛔ 停止，结束后是 ▶️ 继续——免打字一键操作
+- **一个 turn 一张累积过程卡**：turn 开始时开一张卡，**5 秒伪流式**原地刷新——当前状态
+  （🤔 thinking / 🔧 工具 / ⏳ 子代理）、单行活动信息和每一轮落定的回复（各自默认收起的折叠面板，
+  按落定顺序正排），子代理/Todo 面板折叠在底部
+- **独立的 final answer 卡**：turn 结束时过程卡冻结转灰，另发一张新卡承载末轮回复原文 + 一行元信息——
+  正常路径不再逐轮单独发消息；卡片发送失败时回复会降级成正文卡重发，不会丢失
+- **一键停止**：过程卡运行中带 ⛔ 停止按钮（`roundButtons: on`）——免打字一键操作
 - **权限审批卡**：宿主审批瀑布（沙箱提权等）发问时，手机弹 **✅ 允许一次 / ❌ 拒绝** 卡——
   人不在电脑前，长任务不再卡死在权限提示上（会话审批策略须为 `ask`；过期即拒绝，绝不默认放行）
 - **交互式问询**：agent 调 ask_user_question 时，手机弹**交互卡**（下拉/多选/文本输入 + 提交），
@@ -30,7 +30,7 @@
 - **会话屏蔽与全局静默**：ask 卡尾部「🔕 屏蔽此会话」一键屏蔽该会话的后续提问/审批弹卡
   （当前这张卡仍可正常作答）；`/mute` `/unmute` 命令行同款；`/feishu-plugin ask off`
   一键全静默。屏蔽与静默都不吞消息——插件放弃处理，交给其他插件照常处理
-- **dsh-orchestrator 循环适配**：会话跑 orchestrator 循环时，Round 卡标题带角色徽标
+- **dsh-orchestrator 循环适配**：会话跑 orchestrator 循环时，过程卡状态行带角色徽标
   （🧠 Planner / 🔧 Executor / 🔁 Review N/10）、todo 区优先渲染执行者的 plan 步骤清单、
   /status 显示角色行；中途接管（/resume、重启后自动绑定）会从会话日志回填角色状态
 - **群聊支持**：把机器人拉进飞书群——@它 即可派活、执行命令（仅白名单成员可触发，其余人完全隐身）；
@@ -254,9 +254,9 @@ dsh plugin --profile <name> remove @aiwayds/dsh-feishu
 
 绑定的会话跑 dsh-orchestrator 循环时，卡片与状态会跟随循环角色：
 
-- **角色徽标**：Round 卡标题尾部带当前角色——`· 🧠 Planner`（规划中）、`· 🔧 Executor`（执行中）、
-  复核阶段 `· 🔁 Review N/10`（第 N 轮复核）；没跑循环的会话不带徽标，显示与旧版完全一致
-- **plan todos 优先渲染**：Executor 阶段，卡片 todo 区优先渲染 planner 计划里的执行步骤清单
+- **角色徽标**：过程卡的状态行尾部带当前角色——`· 🧠 Planner`（规划中）、`· 🔧 Executor`（执行中）、
+  复核阶段 `· 🔁 Review N/10`（第 N 轮复核）；没跑循环的会话不带徽标
+- **plan todos 优先渲染**：Executor 阶段，卡片的折叠 Todo 面板优先渲染 planner 计划里的执行步骤清单
   （计划 `## Steps` / `## 执行步骤` 小节下的编号列表）；执行者用 todo/write 写入的实时快照
   一旦就绪即以快照为准（打勾进度实时可见）；计划里没有可解析步骤时回落为普通 todo 展示
 - **/status 角色行**：显示 `🧠 orchestrator：Planner（handoff）` 这样的角色行——当前角色与
@@ -277,11 +277,11 @@ dsh plugin --profile <name> remove @aiwayds/dsh-feishu
 | `operators` | `[]` | open_id 白名单——生效名单为三者并集：本项 ∪ `dsh-feishu-state.json` 的 `pairedOperators` ∪ 环境变量 `DSH_FEISHU_OPERATORS`（逗号分隔 open_id）；为空时 bot 以配对模式启动 |
 | `mode` | `"on"` | `"off"` 完全停用 |
 | `domain` | `"feishu"` | `"feishu"`（国内）或 `"lark"`（国际版） |
-| `statusIntervalMs` | `5000` | round 卡刷新节拍（伪流式），范围 [5000, 600000] |
-| `bodySegmentChars` | `3500` | 长正文分段阈值，兼作嵌入上限：落定轮次的正文不超过它就直接嵌进该轮 Round 卡（`💬 Round 回复` 段），不再单独发消息；超出 [500, 30000] 报错停用 |
+| `statusIntervalMs` | `5000` | 过程卡刷新节拍（伪流式），范围 [5000, 600000] |
+| `bodySegmentChars` | `3500` | 降级分段阈值：仅当卡片发送失败、回复需以正文卡重发时使用；超出 [500, 30000] 报错停用 |
 | `resumeListStyle` | `"auto"` | `/resume` 列表：`auto`/`table`/`list` |
 | `backgroundPush` | `"off"` | 手机未绑定会话的完成推送（发到最后活跃的聊天）：`off` / `cron`（带 cron 投递或子代理结算通知的回合）/ `all`（所有回合结束）。环境变量覆盖：`DSH_FEISHU_BACKGROUND_PUSH` |
-| `roundButtons` | `"off"` | round 卡底部的快捷按钮：`on` 在进行中卡渲染 ⛔ 停止、在结束卡渲染 ▶️ 继续；`off` 两个都不渲染——停止走 `/stop` 命令（自带确认卡）。环境变量覆盖：`DSH_FEISHU_ROUND_BUTTONS` |
+| `roundButtons` | `"off"` | `on` 在运行中的过程卡加 ⛔ 停止按钮；冻结的结束卡永不渲染按钮；`off` 过程卡也无按钮——停止走 `/stop` 命令（自带确认卡）。环境变量覆盖：`DSH_FEISHU_ROUND_BUTTONS` |
 | `appIdRef` / `appSecretRef` | `DSH_FEISHU_APP_ID/SECRET` | credentials ref 名 |
 
 凭证解析优先级：patch 明文 > 环境变量 `DSH_FEISHU_APP_ID/SECRET` > credentials 服务。

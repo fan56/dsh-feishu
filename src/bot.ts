@@ -12,14 +12,13 @@
  * - prompts inject via `agent.steer` while a turn runs (join the CURRENT
  *   turn's next round — the operator's mid-course corrections land
  *   immediately) and `agent.followup` when idle (open the next turn);
- * - one card per ROUND: opened when the round starts (turn/start, or right
- *   after the previous round settled), patched in place on the 5s status
- *   beat ONLY when content changed (pseudo-streaming: in-flight text grows
- *   a ✍️ tail between beats), settled to "Round N · 💬 回复" when its
- *   assistant/message lands — the round's text ships verbatim as a body
- *   card right after — and the turn's last card carries the end state;
- * - card operations serialize on a chain so settle-patch → body → next-open
- *   never interleave with the beat or turn/end;
+ * - one accumulating card per TURN: opened at turn/start, patched in place on
+ *   the 5s status beat ONLY when content changed (pseudo-streaming: in-flight
+ *   text grows a ✍️ tail between beats), each settled round adds a folded
+ *   panel to that SAME card, then at turn/end the card freezes grey and a
+ *   separate final-answer card carries the last reply verbatim;
+ * - card operations serialize on a chain so the beat never interleaves with
+ *   settlement or turn/end;
  * - no replay of session history on bind (live events from bind time on).
  */
 
@@ -55,6 +54,7 @@ import {
   type ModelInfo,
   type ModelProviderInfo,
 } from './model-card.ts'
+import { resolveProfileLabel } from './profile.ts'
 import type { Model } from '@deepseek-ai/dsh-agent'
 import { SelectorManager, type SelectorOutcome } from './selector.ts'
 import { parseSelectorAction, type SelectorSpec } from './selector-card.ts'
@@ -69,7 +69,7 @@ import {
   type ModelSelectionUpdate,
 } from './interactive.ts'
 import { buildResumePickerCard, buildResumePickedCard, parseResumeAction, type ParsedResumeAction } from './card.ts'
-import { buildBodyCard, buildPushCard, buildSessionListAsMarkdown, buildSessionListCard, buildStatusCard, parseRoundCardAction, type RoundActionOp, type Schema2Card } from './card.ts'
+import { buildBodyCard, buildFinalCard, buildPushCard, buildSessionListAsMarkdown, buildSessionListCard, buildStatusCard, parseRoundCardAction, type RoundActionOp, type Schema2Card } from './card.ts'
 import { classifyInbound, helpText, refusedReply } from './commands.ts'
 import { ORCHESTRATOR_ROLE_RECORD } from './dsh-events.ts'
 import { buildNewSessionCard, buildNewSessionCreatedCard, buildNewSessionFailedCard, parseNewSessionAction, type NewCardChoice, type NewSessionCardSpec, type NewSummaryRow } from './new-card.ts'
@@ -210,17 +210,6 @@ function cardOperatorOf(data: unknown): string | undefined {
   return typeof operator === 'string' ? operator : undefined
 }
 
-/**
- * Decide whether a settled round's body embeds into its settle card (the
- * `💬 Round 回复` section) instead of shipping as standalone body-card
- * message(s). Empty bodies never embed (nothing to render); a body longer
- * than one body segment keeps the segmented body-card path — embedding would
- * duplicate segmentation inside the card for no gain.
- */
-export function shouldEmbedRoundText(roundText: string, bodySegmentChars: number): boolean {
-  return roundText !== '' && roundText.length <= bodySegmentChars
-}
-
 /** Explicit inputs of the unified ask-claim gate (every read resolved by the caller). */
 export interface AskClaimInput {
   /** Global ask-card silence (/feishu-plugin ask off). */
@@ -331,6 +320,8 @@ export class FeishuBot {
   private readonly host: InteractiveHost
   /** Inbound message that triggered the current turn (for the done reaction). */
   private turnOriginMessageId: string | undefined
+  /** Launching dsh profile name for the card header (resolved once at start). */
+  private readonly profileName: string | undefined
   /** The bot's own open_id — group mention routing (resolved at start; optional). */
   private botOpenId: string | undefined
   /**
@@ -352,6 +343,7 @@ export class FeishuBot {
   constructor(deps: BotDeps) {
     this.ctx = deps.ctx
     this.config = deps.config
+    this.profileName = resolveProfileLabel(deps.ctx)
     this.runState.toolDetail = deps.config.toolDetail
     this.lark = deps.lark
     this.binder = deps.binder
@@ -2035,6 +2027,7 @@ export class FeishuBot {
       now: this.now(),
       actions: this.roundActions('stop'),
       preset: this.sessionPreset(),
+      profileName: this.profileName,
     })
     const messageId = await this.lark.sendCard(chatId, card)
     if (messageId !== undefined) {
@@ -2073,6 +2066,7 @@ export class FeishuBot {
       now: this.now(),
       actions: this.roundActions('stop'),
       preset: this.sessionPreset(),
+      profileName: this.profileName,
     })
     if (hash === this.cardHash) return
     this.cardHash = hash
@@ -2093,6 +2087,7 @@ export class FeishuBot {
       now: this.now(),
       actions: this.roundActions('stop'),
       preset: this.sessionPreset(),
+      profileName: this.profileName,
     })
     if (hash === this.cardHash) return
     this.cardHash = hash
@@ -2100,84 +2095,89 @@ export class FeishuBot {
   }
 
   /**
-   * One assistant/message landed = one round settled (the fold already
-   * incremented rounds and captured the round's duration/text). Settle the
-   * round's card to "Round N · 💬 回复" — a body that fits a single segment
-   * embeds into that very card (`💬 Round 回复` section), oversized bodies
-   * ship verbatim as their own cards — then open the next round's card. Runs
-   * serialized on the card chain.
+   * One assistant/message landed = one round settled (the fold already added
+   * its reply panel to the accumulating card). Patch that SAME card in place;
+   * no per-round card and no standalone reply message on the happy path. If
+   * the patch (and its fresh-send rebuild) both fail, the round's body still
+   * ships as a segmented body-card so the answer is never lost. Runs on the
+   * serial card chain.
    */
   private async settleRound(): Promise<void> {
     if (this.disposed) return
     const chatId = this.store.get().lastChatId
     const roundText = this.runState.lastRoundText
-    const embed = shouldEmbedRoundText(roundText, this.config.bodySegmentChars)
     if (chatId !== undefined) {
-      const { card } = buildStatusCard(this.runState, {
+      const { card, hash } = buildStatusCard(this.runState, {
         sessionLabel: this.sessionLabel(),
         displayThink: this.store.get().displayThink,
         now: this.now(),
-        settledRoundMs: this.runState.lastRoundDurationMs,
-        // The embed rides the SAME card build through the patch and the
-        // patch-failed fallback send alike — one build, both paths covered.
-        ...(embed ? { settledRoundText: roundText } : {}),
         actions: this.roundActions('stop'),
         preset: this.sessionPreset(),
+        profileName: this.profileName,
       })
-      // sendCard swallows API errors and resolves undefined on failure — an
-      // embedded body rides the settle card, so a card lost in flight would
-      // take the answer with it. Track which delivery path actually landed.
-      let settleCardLost = false
+      let cardLost = false
       if (this.cardMessageId !== undefined) {
         const ok = await this.lark.patchCard(this.cardMessageId, card)
-        if (!ok) settleCardLost = (await this.lark.sendCard(chatId, card)) === undefined
+        if (!ok) {
+          const rebuilt = await this.lark.sendCard(chatId, card)
+          // The rebuilt card is the live one now — the next settle must patch
+          // IT, not the message whose patch just failed.
+          if (rebuilt === undefined) cardLost = true
+          else this.cardMessageId = rebuilt
+        }
       } else {
-        settleCardLost = (await this.lark.sendCard(chatId, card)) === undefined
+        const opened = await this.lark.sendCard(chatId, card)
+        if (opened === undefined) cardLost = true
+        else this.cardMessageId = opened
       }
-      // A body too big for the embed still ships verbatim (code blocks,
-      // tables) — the card's activity line is only a clipped preview of it.
-      // An embedded body whose settle card was lost falls back to that same
-      // verbatim path (replyLong segments internally), restoring the pre-embed
-      // delivery guarantee: the round's answer must stay visible even when its
-      // card is not.
-      if ((!embed || settleCardLost) && roundText !== '') {
+      if (!cardLost) {
+        this.cardHash = hash
+      } else if (roundText !== '') {
+        // Last-resort degradation: the accumulating card never landed, so
+        // ship this round's reply verbatim as segmented body cards.
         await this.replyLong(roundText)
       }
     }
-    this.cardMessageId = undefined
-    this.cardHash = undefined
     beginRound(this.runState)
-    if (chatId !== undefined) {
-      await this.openCard()
-    }
   }
 
-  /** turn/end: finalize the current card into the turn's end state. */
+  /** turn/end: freeze the process card grey, then send the final card. */
   private async finalizeTurn(): Promise<void> {
     const chatId = this.store.get().lastChatId
     if (chatId === undefined) {
       this.cardMessageId = undefined
+      this.cardHash = undefined
       return
     }
-    const { card } = buildStatusCard(this.runState, {
+    const frozen = buildStatusCard(this.runState, {
       sessionLabel: this.sessionLabel(),
       displayThink: this.store.get().displayThink,
       now: this.now(),
-      actions: this.roundActions('continue'),
       preset: this.sessionPreset(),
+      profileName: this.profileName,
+      frozen: true,
     })
     if (this.cardMessageId !== undefined) {
-      const ok = await this.lark.patchCard(this.cardMessageId, card)
-      if (!ok) {
-        // Patch failed (card too old / deleted) — the summary still matters:
-        // fall back to sending the finalized card as a fresh message.
-        await this.lark.sendCard(chatId, card)
-      }
+      const ok = await this.lark.patchCard(this.cardMessageId, frozen.card)
+      if (!ok) await this.lark.sendCard(chatId, frozen.card)
     } else {
       // No live card (turn opened before binding, or the open send failed) —
-      // the finalized summary still ships as a fresh message instead of
-      // vanishing entirely. Round bodies already went out per round.
-      await this.lark.sendCard(chatId, card)
+      // still ship the frozen process card instead of losing the turn view.
+      await this.lark.sendCard(chatId, frozen.card)
+    }
+    const final = buildFinalCard(this.runState, {
+      sessionLabel: this.sessionLabel(),
+      displayThink: this.store.get().displayThink,
+      now: this.now(),
+      preset: this.sessionPreset(),
+      profileName: this.profileName,
+    })
+    const finalText = this.runState.lastRoundText
+    const finalSent = await this.lark.sendCard(chatId, final)
+    if (finalSent === undefined && finalText.trim() !== '') {
+      // sendCard swallows API errors — a lost final card degrades to the
+      // verbatim segmented body-card path (never silently vanish).
+      await this.replyLong(finalText)
     }
     this.cardMessageId = undefined
     this.cardHash = undefined

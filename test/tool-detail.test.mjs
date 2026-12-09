@@ -8,8 +8,15 @@ function event(type, data, time, seq) {
   return { type, data, time, seq }
 }
 
+/** All markdown text on a card — status line, activity, and folded panels. */
 function md(card) {
-  return card.body.elements[0].content
+  return card.body.elements.flatMap(element => {
+    if (element.tag === 'markdown') return [element.content]
+    if (element.tag === 'collapsible_panel') {
+      return element.elements.filter(child => child.tag === 'markdown').map(child => child.content)
+    }
+    return []
+  }).join('\n')
 }
 
 /** Drive one settled bash call through the run state. */
@@ -67,6 +74,6 @@ test('card: brief detail renders as an indented ⮡ line under the tool bullet; 
   const brief = initialRunState('brief')
   settleTool(brief)
   const briefCard = buildStatusCard(brief, { sessionLabel: 'repo · ab12cd34', displayThink: false, now: 1600 })
-  assert.match(md(briefCard.card), /- 🔧 bash · ✔ /)
+  assert.match(md(briefCard.card), /🔧 bash · ✔ /)
   assert.match(md(briefCard.card), /  ⮡ \{"command":"npm test"\}/)
 })

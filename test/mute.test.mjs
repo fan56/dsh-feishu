@@ -493,7 +493,9 @@ test('a role record on the live firehose re-patches the round card immediately �
   bot.onSessionEvent({ id: 's1' }, roleRecord)
   await tick()
   assert.equal(patches.length, 1, 'the role change re-patches the card immediately')
-  assert.match(patches[0].card.header.title.content, /🔧 Executor/)
+  // The header now carries the user prompt; the orchestrator badge rides the
+  // status line (first markdown element) instead.
+  assert.match(patches[0].card.body.elements[0].content, /🔧 Executor/)
 })
 
 // ---------------------------------------------------------- muted notice label --
