@@ -35,7 +35,8 @@ const BUNDLED_SKILL_RANK = 600
 import { buildAllowlist } from './allowlist.ts'
 import { FeishuBot } from './bot.ts'
 import { SessionBinder } from './binder.ts'
-import { Config, resolveConfig, type ResolvedConfig } from './config.ts'
+import { Config, liveConfig, projectLiveConfig, readConfigValue, resolveConfig, type LiveConfig, type ResolvedConfig } from './config.ts'
+import { registerPanelRpc, type PanelRpcDeps } from './panel-rpc.ts'
 import { LarkClient } from './lark-client.ts'
 import { runOnboard, type AskSeam, type CredentialsSource } from './onboard.ts'
 import { StateStore } from './state-store.ts'
@@ -46,8 +47,8 @@ export const name = 'dsh-feishu'
  *  registry that serves the bundled usage/config guide. */
 export const inject = ['agents', 'skills']
 
-export { Config, resolveConfig }
-export type { ResolvedConfig }
+export { Config, resolveConfig, liveConfig, readConfigValue, projectLiveConfig }
+export type { ResolvedConfig, LiveConfig }
 export { FeishuBot, SessionBinder, StateStore, LarkClient, buildAllowlist, releaseLock }
 
 // ------------------------------------------------------------ single instance --
@@ -138,6 +139,48 @@ function activeCredentials(ctx: Context, timeoutMs = 5000): Promise<CredentialsS
     }
     setTimeout(() => finish(undefined), timeoutMs).unref?.()
   })
+}
+
+/**
+ * Credential PRESENCE for the panel (never values): provenance mirrors
+ * resolveAppCredentials' priority (config > env > refs), and refs presence
+ * is answered live by the credentials service's `describe` — reading ONLY
+ * the `configured` booleans, never the values. A missing or failing seam
+ * reports both unset (the page's credential card is the authoritative
+ * async reader anyway).
+ */
+async function credentialPresence(
+  ctx: Context,
+  appIdRef: string,
+  appSecretRef: string,
+  resolved?: { appId?: string; appSecret?: string },
+): Promise<{ appIdConfigured: boolean; appSecretConfigured: boolean; source: 'config' | 'env' | 'refs' | 'none' }> {
+  // Provenance mirrors resolveAppCredentials' priority: static config beats
+  // env beats credentials refs.
+  const configSupplied = (resolved?.appId?.trim() ?? '') !== '' && (resolved?.appSecret?.trim() ?? '') !== ''
+  if (configSupplied) return { appIdConfigured: true, appSecretConfigured: true, source: 'config' }
+  const envSupplied = (process.env.DSH_FEISHU_APP_ID?.trim() ?? '') !== ''
+    && (process.env.DSH_FEISHU_APP_SECRET?.trim() ?? '') !== ''
+  if (envSupplied) return { appIdConfigured: true, appSecretConfigured: true, source: 'env' }
+  try {
+    const seam = ctx.get('credentials') as
+      | { describe(refs: readonly string[]): Promise<unknown> }
+      | undefined
+    if (seam === undefined || typeof seam.describe !== 'function') {
+      return { appIdConfigured: false, appSecretConfigured: false, source: 'none' }
+    }
+    const response = await seam.describe([appIdRef, appSecretRef]) as
+      | { value?: Record<string, { configured?: boolean }> }
+      | undefined
+    const view = response?.value ?? {}
+    return {
+      appIdConfigured: view[appIdRef]?.configured === true,
+      appSecretConfigured: view[appSecretRef]?.configured === true,
+      source: 'refs',
+    }
+  } catch {
+    return { appIdConfigured: false, appSecretConfigured: false, source: 'none' }
+  }
 }
 
 /**
@@ -308,13 +351,32 @@ export function apply(ctx: Context, config: Config = {}): void {
   // missing service fails loud instead of silently dropping the bundled
   // guide — which matters most exactly when the bot is not configured yet.
   ctx.skills.registerProvider(() => skillProvider)
+
+  // Live config (0.1.7 volatile projection): the nine `.volatile()` keys can
+  // be rewritten from the plugin settings page while this process runs, and
+  // the host hands apply() live refs for them. `cfgNow()` re-resolves on
+  // every call; `live.view` is the getter façade the bot reads, so its 18
+  // `this.config.X` sites pick up a page write with zero changes. The
+  // first resolution failing (a typo'd patch config) stays fatal — the
+  // plugin is disabled exactly as before. A re-resolve that goes invalid
+  // MID-RUN keeps the last-good values inside liveConfig.
   let policy: ResolvedConfig
+  let live: LiveConfig
   try {
-    policy = resolveConfig(config)
+    // The 0.1.7 host hands the nine `.volatile()` keys as LIVE REFS
+    // (`{ get() }`), not plain values. resolveConfig validates plain values,
+    // so project the patch config first — folding refs to their current
+    // values — and resolve THAT. Before 0.20 this line ran resolveConfig on
+    // the raw config and threw on every volatile mount, silently disabling
+    // the plugin before the panel routes could ever register.
+    const plain = projectLiveConfig(config)
+    policy = resolveConfig(plain)
+    live = liveConfig(plain)
   } catch (error) {
     ctx.logger.error('dsh-feishu: invalid config — plugin disabled: %o', error)
     return
   }
+  const cfgNow = (): ResolvedConfig => live.now()
 
   // Constructed BEFORE every early-return: pairing claims and the onboard
   // command persist through it even while the bot never arms (construction
@@ -336,7 +398,10 @@ export function apply(ctx: Context, config: Config = {}): void {
 
   /** The effective admin list: config/env operators ∪ persisted pairing admins. */
   const effectiveOperators = (): ReadonlySet<string> => {
-    const ids = new Set<string>(buildAllowlist(policy.operators))
+    // Live read: `operators` is a NON-volatile identity key, so its value can
+    // only change via a patch edit + restart — but re-reading through cfgNow()
+    // costs nothing and keeps this helper correct under any future wiring.
+    const ids = new Set<string>(buildAllowlist(cfgNow().operators))
     for (const id of store.getPairedOperators()) {
       const value = id.trim()
       if (value !== '') ids.add(value)
@@ -404,7 +469,9 @@ export function apply(ctx: Context, config: Config = {}): void {
         }
         instance = new FeishuBot({
           ctx,
-          config: policy,
+          // The live façade: every `this.config.X` read inside the bot is
+          // live, so a settings-page write takes effect without a restart.
+          config: live.view,
           lark: new LarkClient({
             appId: creds.appId,
             appSecret: creds.appSecret,
@@ -417,7 +484,7 @@ export function apply(ctx: Context, config: Config = {}): void {
             // the bot resolves pending questions and claims from these.
             onCardAction: data => bot?.onCardAction(data),
           }),
-          binder: new SessionBinder(ctx),
+          binder: panelBinder,
           store,
           allowlist: operators,
         })
@@ -503,6 +570,75 @@ export function apply(ctx: Context, config: Config = {}): void {
     }
   } catch (error) {
     ctx.logger.warn('dsh-feishu: /feishu-onboard registration failed: %o', error)
+  }
+
+  /** The single SessionBinder, shared by every arm and the panel's unbind. */
+  const panelBinder = new SessionBinder(ctx)
+
+  // ---- Web panel data plane (settings-page runtime card + actions) --------
+  // Registered BEFORE the dormant early-return so the panel works even while
+  // the bot cannot arm — the card is exactly how the user sees WHY. All
+  // state reads go through closures over this apply() scope; panel-rpc.ts
+  // never touches the store or the bot directly.
+  const operatorSources = (): { config: readonly string[]; paired: readonly string[]; env: readonly string[] } => {
+    const resolved = cfgNow()
+    const envList: string[] = []
+    const envRaw = process.env.DSH_FEISHU_OPERATORS
+    if (envRaw !== undefined && envRaw.trim() !== '') {
+      for (const id of envRaw.split(',')) {
+        const value = id.trim()
+        if (value !== '') envList.push(value)
+      }
+    }
+    const configList = resolved.operators.filter(id => !envList.includes(id))
+    return { config: configList, paired: [...store.getPairedOperators()], env: envList }
+  }
+  const panelDeps: PanelRpcDeps = {
+    getConfig: () => {
+      const resolved = cfgNow()
+      return {
+        mode: resolved.mode,
+        domain: resolved.domain,
+        operators: resolved.operators,
+        appIdRef: resolved.appIdRef,
+        appSecretRef: resolved.appSecretRef,
+      }
+    },
+    getOperators: operatorSources,
+    getCredentials: () => {
+      // Provenance mirrors resolveAppCredentials' priority: static config
+      // (appId/appSecret in the patch) beats env beats credentials refs.
+      const resolved = cfgNow()
+      return credentialPresence(ctx, resolved.appIdRef, resolved.appSecretRef, resolved)
+    },
+    getBoundSessionId: () => store.get().boundSessionId,
+    getLastChatId: () => store.get().lastChatId,
+    isArmed: () => armed,
+    unbind: async () => {
+      // Clear the persisted binding first (the durable record), then detach
+      // the live binder — an absent live handle must not skip the store write.
+      await store.update({ boundSessionId: undefined })
+      await panelBinder.detach().catch(() => undefined)
+      ctx.logger.info('dsh-feishu[panel]: unbound the current session')
+    },
+    reconnect: async () => {
+      // Dispose the running bot (its effect cleanup must NOT race us, so we
+      // bypass tornDown) and arm again — credentials/operators/config are
+      // re-checked fresh by tryArm.
+      const current = bot
+      bot = undefined
+      armed = false
+      await current?.dispose().catch(() => undefined)
+      releaseArmLock()
+      return tryArm()
+    },
+  }
+  try {
+    ctx.inject(['connection'], cctx => {
+      registerPanelRpc(cctx as unknown as Parameters<typeof registerPanelRpc>[0], panelDeps)
+    })
+  } catch (error) {
+    ctx.logger.warn('dsh-feishu: panel rpc registration failed: %o', error)
   }
 
   if (policy.mode === 'off') return

@@ -95,7 +95,18 @@ export interface Config {
   askRouterTakeover?: boolean
 }
 
-/** Runtime schema for {@link Config} (cordis validates the patch config with it). */
+/**
+ * Runtime schema for {@link Config} (cordis validates the patch config with it).
+ *
+ * Volatile policy (dsh 0.1.7 settings projection): the nine presentation and
+ * behaviour keys below are `.volatile()` — the host projects them onto the
+ * plugin settings page as live-editable fields and hands apply() live refs,
+ * so a page write lands without a restart. Identity keys (mode/domain/
+ * operators), the plaintext escape hatch (appId/appSecret) and the
+ * credentials ref names are deliberately NOT volatile: they decide whether
+ * the bot arms at all, and dsh-settings refuses non-volatile paths on every
+ * live write.
+ */
 export const Config = z.object({
   mode: z.union([z.const('on'), z.const('off')]).default('on'),
   domain: z.union([z.const('feishu'), z.const('lark')]).default('feishu'),
@@ -104,16 +115,89 @@ export const Config = z.object({
   appSecret: z.string().default(''),
   appIdRef: z.string().default('DSH_FEISHU_APP_ID'),
   appSecretRef: z.string().default('DSH_FEISHU_APP_SECRET'),
-  statusIntervalMs: z.number().min(5000).max(600000).step(1).default(5000),
-  bodySegmentChars: z.number().min(500).max(30000).step(1).default(3500),
-  resumeListStyle: z.union([z.const('auto'), z.const('table'), z.const('list')]).default('auto'),
-  btwContextMessages: z.number().min(0).max(50).step(1).default(6),
-  backgroundPush: z.union([z.const('off'), z.const('cron'), z.const('all')]).default('off'),
-  roundButtons: z.union([z.const('on'), z.const('off')]).default('off'),
-  toolDetail: z.union([z.const('off'), z.const('brief'), z.const('full')]).default('off'),
-  askRace: z.boolean().default(true),
-  askRouterTakeover: z.boolean().default(false),
+  statusIntervalMs: z.number().min(5000).max(600000).step(1).default(5000).volatile(),
+  bodySegmentChars: z.number().min(500).max(30000).step(1).default(3500).volatile(),
+  resumeListStyle: z.union([z.const('auto'), z.const('table'), z.const('list')]).default('auto').volatile(),
+  btwContextMessages: z.number().min(0).max(50).step(1).default(6).volatile(),
+  backgroundPush: z.union([z.const('off'), z.const('cron'), z.const('all')]).default('off').volatile(),
+  roundButtons: z.union([z.const('on'), z.const('off')]).default('off').volatile(),
+  toolDetail: z.union([z.const('off'), z.const('brief'), z.const('full')]).default('off').volatile(),
+  askRace: z.boolean().default(true).volatile(),
+  askRouterTakeover: z.boolean().default(false).volatile(),
 }) as unknown as z<Config>
+
+/**
+ * Snapshot one config slot: a live `{ get() }` ref (what the 0.1.7 host hands
+ * apply() for `.volatile()` fields) reads current, a plain value reads itself.
+ */
+export function readConfigValue<T>(slot: { get?: () => T } | T): T {
+  if (typeof slot === 'object' && slot !== null && typeof (slot as { get?: unknown }).get === 'function') {
+    return (slot as { get(): T }).get()
+  }
+  return slot as T
+}
+
+/**
+ * Project a raw patch config into the plain shape resolveConfig expects:
+ * known keys go through {@link readConfigValue} (live ref → current value),
+ * unknown keys pass through untouched so resolveConfig keeps failing loud on
+ * a typo'd patch config.
+ */
+export function projectLiveConfig(config: Config): Config {
+  const raw: Record<string, unknown> = {}
+  for (const key of Object.keys(config)) {
+    const slot = (config as Record<string, unknown>)[key]
+    if (slot === undefined) continue
+    const value = CONFIG_KEYS.has(key) ? readConfigValue(slot) : slot
+    if (value !== undefined) raw[key] = value
+  }
+  return raw as Config
+}
+
+/** Live-config seam: see {@link liveConfig}. */
+export interface LiveConfig {
+  /** Freshly resolved values — re-resolves (and re-validates) on every call. */
+  now(): ResolvedConfig
+  /** Stable façade over {@link LiveConfig.now}: every property read is live. */
+  readonly view: ResolvedConfig
+}
+
+/**
+ * Live config for the volatile settings flow: `now()` re-resolves the patch
+ * config so a settings-page write lands without a restart, and `view` is the
+ * getter façade the bot reads (`this.config.X` stays untouched). A
+ * re-resolve that throws (a hand-edited patch went invalid mid-run) keeps
+ * the last-good resolution — a running bot must not crash on config.
+ */
+export function liveConfig(config: Config): LiveConfig {
+  let last = resolveConfig(projectLiveConfig(config))
+  const now = (): ResolvedConfig => {
+    try {
+      last = resolveConfig(projectLiveConfig(config))
+    } catch {
+      // Invalid live state — keep serving the last-good resolution.
+    }
+    return last
+  }
+  // Getter façade over now(). Deliberately NOT a Proxy over `last`:
+  // resolveConfig freezes its result, and a proxy whose target holds
+  // non-writable, non-configurable own properties must return the target's
+  // exact value from get() — which a live view by definition cannot. Plain
+  // per-key getters re-read on every property access instead.
+  const KEYS = [
+    'mode', 'domain', 'operators', 'appId', 'appSecret', 'appIdRef', 'appSecretRef',
+    'statusIntervalMs', 'bodySegmentChars', 'resumeListStyle', 'btwContextMessages',
+    'backgroundPush', 'roundButtons', 'toolDetail', 'askRace', 'askRouterTakeover',
+  ] as const
+  const view = {} as ResolvedConfig
+  for (const key of KEYS) {
+    Object.defineProperty(view, key, {
+      enumerable: true,
+      get: () => Reflect.get(now(), key),
+    })
+  }
+  return { now, view }
+}
 
 /** Fully resolved, immutable runtime configuration. */
 export interface ResolvedConfig {
