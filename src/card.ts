@@ -1,30 +1,29 @@
 /**
  * Turn-card builder: projects the pure {@link RunState} into a Feishu card
- * (JSON schema 2.0, native markdown element) plus a content hash the
- * publisher uses to skip no-op updates. One card per ROUND: opened when a
- * round starts (turn/start, or right after the previous round settled),
- * patched in place on the status beat (30s, hash-gated), settled to
- * "Round N · 💬 回复" when its assistant/message lands — a body that fits one
- * segment embeds into the settle card itself (`💬 Round 回复` section;
- * oversized bodies still ship as standalone body cards) — and the turn's
- * final card carries the end state (✅/❌/⛔ + total duration).
+ * (JSON schema 2.0) plus a content hash the publisher uses to skip no-op
+ * updates. ONE card per TURN: opened at turn/start, patched in place on the
+ * status beat (hash-gated) as rounds settle, frozen grey at turn/end. Every
+ * non-empty assistant reply of the turn is a `collapsible_panel` (default
+ * collapsed) stacked in settlement order, so intermediate replies stay
+ * visible on the phone; a separate final card at turn/end carries the last
+ * reply verbatim.
  *
- * Layout: the header carries the round number plus the live phase
- * (🤔 thinking / 🔧 tool / ⚙️ processing / ⏳ subagent / end icon); the body is
- * markdown sections — an activity list (thinking state, tool calls by name,
- * the latest LLM message), a subagent list (status + last output line), a
- * GFM task-list todo section whose first line carries the ☑ x/z progress,
- * and, on the settle card, the round's embedded reply as the LAST section.
- * The stats line (elapsed · model · think level · CH% · tool calls) closes
- * the markdown body after an `---` divider — schema V2 cards REJECT the
- * legacy `note` tag (server error 200861), so no note element may appear in
- * a 2.0 body. The think tail text appears only when the operator turns it on
+ * Layout: header = latest user prompt (first line) over `<id8> · <profile>`;
+ * body = Round status line, one-line think / tool activity, all round reply
+ * panels, then folded subagent / todo panels. The stats footer closes the
+ * markdown body after an `---` divider — schema V2 cards REJECT the legacy
+ * `note` tag (server error 200861), so no note element may appear in a 2.0
+ * body. The think tail text appears only when the operator turns it on
  * (`/feishu-plugin think off` hides it; on by default).
+ *
+ * Feishu collapses panel state on a whole-card patch (im.message.patch
+ * rebuilds the card) — accepted for this release; a frozen card no longer
+ * patches, so a reader can expand panels freely after the turn ends.
  */
 
 import type { RunState } from './run-state.ts'
 import { cardTodos, contextTokensEstimate, ORCHESTRATOR_MAX_REVIEW_ROUNDS, reasoningTail, streamingTextTail, subagentDisplayLabel, subagentRows } from './run-state.ts'
-import { clipLine, closeOpenFence, formatDuration, formatWhen, repairMojibake } from './text.ts'
+import { clipLine, closeOpenFence, formatDuration, formatWhen, repairMojibake, truncateBody } from './text.ts'
 import type { ResumeRow } from './resume-table.ts'
 
 /**
@@ -50,32 +49,16 @@ export type AnyCard = Schema2Card
 
 /** Card build inputs beyond the run state. */
 export interface CardContext {
-  /** Bound session label (cwd basename · short id). */
+  /** Short (8-char) bound session id for the header subtitle. */
   sessionLabel: string
   /** Whether the think tail line is shown (default off). */
   displayThink: boolean
   /** Rendering clock (epoch ms) — elapsed timers derive from it. */
   now: number
   /**
-   * Present when settling a round card (its assistant/message just landed):
-   * the header renders "Round N · 💬 回复 · <duration>" instead of the live
-   * phase. The round count itself comes from the state (already incremented).
-   */
-  settledRoundMs?: number
-  /**
-   * The settled round's full body, embedded into the settle card as a
-   * `##### 💬 Round 回复` section placed LAST (right before the `---` stats
-   * footer) — the reply grows into the card the eye is already on, instead
-   * of arriving as a separate message wedged between status cards. The
-   * caller decides fit (one segment or less); undefined/empty = no section,
-   * and the activity list keeps its clipped `- 💬` preview line.
-   */
-  settledRoundText?: string
-  /**
    * Quick actions rendered as buttons under the body (taps arrive via
    * card.action.trigger → parseRoundCardAction). The running card carries the
-   * stop gesture; the ended card offers a continue nudge. Absent = no buttons
-   * (read-only views keep the card inert).
+   * stop gesture; absent = no buttons (frozen card / read-only views).
    */
   actions?: { readonly stop?: boolean; readonly continue?: boolean }
   /**
@@ -84,6 +67,10 @@ export interface CardContext {
    * undefined = unknown; the footer omits the field entirely.
    */
   preset?: string
+  /** Profile name of the launching dsh profile — header subtitle when known. */
+  profileName?: string
+  /** True for the turned-end process card frozen to grey (no stop button). */
+  frozen?: boolean
 }
 
 /** Tail-line clip for the think tail inside the activity list. */
@@ -94,10 +81,16 @@ const MSG_CLIP = 120
 const SUB_TAIL_CLIP = 80
 /** Clip for one todo task-list item. */
 const TODO_CLIP = 60
-/** Settled-tool rows listed in the activity section. */
-const TOOL_ITEMS = 5
 /** Subagent rows listed in the subagent section. */
 const SUBAGENT_ITEMS = 5
+/** Header line: first line of the user prompt, clipped to this width. */
+const PROMPT_CLIP = 60
+/** Folded-panel header: one clipped line of the round's reply. */
+const PANEL_TITLE_CLIP = 48
+/** Max characters kept in one folded round body. */
+const PANEL_BODY_CHARS = 4000
+/** Total characters of all folded round bodies before the oldest are dropped. */
+const PANEL_BUDGET_CHARS = 18000
 
 /** Emoji for a turn-end reason kind. */
 export function turnEndIcon(reason: string | undefined): string {
@@ -223,49 +216,123 @@ function turnTemplate(state: RunState): NonNullable<Schema2Card['header']>['temp
 // ---------------------------------------------------------------- sections --
 
 /**
- * Activity list items: the recent settled tools (name + ✔/✘ + duration), a
- * retry counter when retrying, the latest LLM message line, then the live
- * items (running tool, thinking state — with the think tail when display is
- * on). Reads chronologically: what it did, what it said, what it is doing.
- * `omitAssistantPreview` drops the clipped `- 💬` message bullet — used when
- * the settle card embeds the round's full body (the preview would only
- * duplicate the section right below).
+ * Activity lines of the accumulating card: think state, tool state and the
+ * streaming tail are each capped to ONE latest line so a phone never has to
+ * scroll through the round's whole history. Tool calls accumulate in the
+ * stats footer; only the in-flight tool (and its optional digest) shows here.
  */
-function activityItems(state: RunState, now: number, displayThink: boolean, omitAssistantPreview = false): string[] {
-  const items: string[] = []
-  for (const row of state.toolHistory.slice(-TOOL_ITEMS)) {
-    items.push(`- 🔧 ${row.name} · ${row.ok ? '✔' : '✘'} ${formatDuration(row.durationMs)}`)
-    // toolDetail digest (config `toolDetail: brief | full`): indented under
-    // the tool's own bullet so markdown keeps it inside the list item.
-    if (row.detail !== undefined) {
-      for (const line of row.detail.split('\n')) {
-        items.push(`  ⮡ ${line}`)
-      }
-    }
-  }
-  if (state.retries > 0) {
-    items.push(`- ↻ retry ${state.retries}${state.maxRetries !== undefined ? `/${state.maxRetries}` : ''}`)
-  }
-  if (state.lastAssistantLine !== undefined && !omitAssistantPreview) {
-    items.push(`- 💬 _${clipLine(state.lastAssistantLine, MSG_CLIP)}_`)
-  }
-  if (state.currentTool !== undefined) {
-    items.push(`- 🔧 ${state.currentTool.name} · ⏳ ${formatDuration(Math.max(0, now - state.currentTool.startedAt))}`)
-  }
-  const tail = reasoningTail(state)
+function activityLines(state: RunState, now: number, displayThink: boolean): string[] {
+  const lines: string[] = []
   if (state.thinkingSince !== undefined) {
     const duration = formatDuration(Math.max(0, now - state.thinkingSince))
-    const suffix = displayThink && tail !== undefined ? ` — _${clipLine(tail, TAIL_CLIP)}_` : ''
-    items.push(`- 🤔 thinking · ${duration}${suffix}`)
+    const tail = displayThink ? reasoningTail(state) : undefined
+    lines.push(`🤔 think · ${duration}${tail === undefined ? '' : ` — _${clipLine(tail, TAIL_CLIP)}_`}`)
+  }
+  const tool = state.currentTool
+  if (tool !== undefined) {
+    lines.push(`🔧 ${tool.name} · ⏳ ${formatDuration(Math.max(0, now - tool.startedAt))}`)
+  } else {
+    // Only the LATEST settled tool shows here (the status line stays one
+    // line); its toolDetail digest rides as an indented continuation.
+    const settled = state.toolHistory.at(-1)
+    if (settled !== undefined) {
+      const detail = toolDetailDigest(state, settled.name)
+      lines.push(`🔧 ${settled.name} · ${settled.ok ? '✔' : '✘'} ${formatDuration(settled.durationMs)}${detail === '' ? '' : `\n  ⮡ ${detail}`}`)
+    }
   }
   const streaming = streamingTextTail(state)
-  if (streaming !== undefined) {
-    items.push(`- ✍️ _${clipLine(streaming, TAIL_CLIP)}_`)
+  if (streaming !== undefined) lines.push(`✍️ _${clipLine(streaming, TAIL_CLIP)}_`)
+  if (state.lastError !== undefined) lines.push(`⚠️ 请求失败：${clipLine(state.lastError, TAIL_CLIP)}`)
+  return lines
+}
+
+/** Latest tool digest (config `toolDetail: brief | full`), clipped to a line. */
+function toolDetailDigest(state: RunState, name: string): string {
+  for (let i = state.toolHistory.length - 1; i >= 0; i--) {
+    const row = state.toolHistory[i]!
+    if (row.name !== name || row.detail === undefined) continue
+    return clipLine(row.detail, TAIL_CLIP)
   }
-  if (state.lastError !== undefined) {
-    items.push(`- ⚠️ 请求失败：${clipLine(state.lastError, TAIL_CLIP)}`)
+  return ''
+}
+
+/** First visible line of the operator's prompt, clipped for the card header. */
+function promptTitle(state: RunState): string {
+  const prompt = state.userPrompt
+  if (prompt === undefined || prompt.trim() === '') return '（无用户提问）'
+  // A multi-line prompt must show its FIRST line — `clipLine` folds newlines
+  // into spaces, so take the line explicitly before clipping. Skip blank
+  // leading lines (a stray initial newline is not a meaningful title).
+  const first = prompt.split(/\r?\n/).find(line => line.trim() !== '') ?? ''
+  return first === '' ? '（无用户提问）' : clipLine(first, PROMPT_CLIP)
+}
+
+/** Header subtitle: bound short id plus the launching profile when known. */
+function cardSubtitle(sessionLabel: string, profileName: string | undefined): string {
+  return profileName === undefined || profileName === '' ? sessionLabel : `${sessionLabel} · ${profileName}`
+}
+
+/** End phrase for the final card's header/body (`✅ 完成`, `❌ 失败`, …). */
+function endPhrase(state: RunState): string {
+  return `${turnEndIcon(state.turnEndReason)} ${turnEndWord(state.turnEndReason)}`
+}
+
+/**
+ * One folded panel per settled round reply, in settlement order (old first).
+ * The panel title is a clipped first line of the reply; the body ships
+ * verbatim (mojibake repaired, dangling fence closed) with a per-panel cap
+ * and a total budget — when the budget is exceeded the OLDEST panels drop.
+ */
+function roundPanels(state: RunState): Array<Record<string, unknown>> {
+  const replies = state.roundReplies
+  if (replies.length === 0) return []
+  const capped = replies.map(rep => ({
+    ...rep,
+    text: closeOpenFence(repairMojibake(truncateBody(rep.text, PANEL_BODY_CHARS))),
+  }))
+  let kept = capped
+  let dropped = 0
+  let chars = capped.reduce((sum, rep) => sum + rep.text.length, 0)
+  while (chars > PANEL_BUDGET_CHARS && kept.length > 0) {
+    chars -= kept[0]!.text.length
+    kept = kept.slice(1)
+    dropped += 1
   }
-  return items
+  const panels: Array<Record<string, unknown>> = kept.map(rep => ({
+    tag: 'collapsible_panel',
+    expanded: false,
+    header: { title: { tag: 'markdown', content: `**Round ${rep.round}** · ${formatDuration(rep.durationMs)} · ${clipLine(rep.text, PANEL_TITLE_CLIP)}` } },
+    elements: [{ tag: 'markdown', content: rep.text }],
+  }))
+  if (dropped > 0) {
+    panels.unshift({ tag: 'markdown', content: `_… 更早 ${dropped} 轮（已省略）_` })
+  }
+  return panels
+}
+
+/** Folded subagent / Todo panels — kept from the old card, now collapsed. */
+function foldedPanels(state: RunState): Array<Record<string, unknown>> {
+  const panels: Array<Record<string, unknown>> = []
+  const subs = subagentItems(state)
+  if (subs.length > 0) {
+    const live = subagentRows(state).filter(row => row.outcome === undefined).length
+    panels.push({
+      tag: 'collapsible_panel',
+      expanded: false,
+      header: { title: { tag: 'markdown', content: `**🧵 子代理**${live > 0 ? ` · ⏳ ×${live}` : ''}` } },
+      elements: [{ tag: 'markdown', content: subs.join('\n') }],
+    })
+  }
+  const todo = todoSectionLines(state)
+  if (todo !== undefined) {
+    panels.push({
+      tag: 'collapsible_panel',
+      expanded: false,
+      header: { title: { tag: 'markdown', content: todo[0]! } },
+      elements: [{ tag: 'markdown', content: todo.slice(1).join('\n') }],
+    })
+  }
+  return panels
 }
 
 /** Outcome words for a settled subagent row. */
@@ -444,91 +511,126 @@ export function footerFieldsOf(state: RunState, now: number): FooterFields {
 // --------------------------------------------------------------- turn card --
 
 /**
- * Append the stats footer to a card's markdown body behind an `---` divider.
- * Schema V2 has no note component (server rejects `tag: note` with 200861),
- * so the footer rides the markdown element as its last line. An empty footer
- * leaves the body untouched (no dangling divider).
+ * The stats footer as a standalone markdown element that CLOSES the card
+ * body: `---` + the compact stats line. Schema V2 has no note component
+ * (server rejects `tag: note` with 200861), so the footer rides a markdown
+ * element. It is the LAST element (after every folded panel) so the divider
+ * visually seals the whole accumulating card. An empty footer emits nothing.
  */
-function withStatsFooter(markdown: string, footer: string): string {
-  return footer === '' ? markdown : `${markdown}\n\n---\n\n${footer}`
+function statsFooterElement(footer: string): Record<string, unknown> | undefined {
+  return footer === '' ? undefined : { tag: 'markdown', content: `---\n\n${footer}` }
 }
 
 /**
- * Build the whole per-turn card. The returned hash covers every rendered
- * string (header title, sections, footer) so the publisher can skip a patch
- * when nothing visible changed — while any change (round advance, phase move,
- * tail growth, todo tick) triggers the 30s-beat patch.
+ * Build the single accumulating process card for the whole turn. The returned
+ * hash covers every rendered string (header, status line, activity, panels,
+ * footer) so the 5s beat skips a patch when nothing visible changed — while
+ * any round settlement, phase move or tail growth triggers one.
  */
 export function buildStatusCard(state: RunState, context: CardContext): { card: Schema2Card; hash: string } {
-  const { sessionLabel, displayThink, now, settledRoundMs, settledRoundText, actions, preset } = context
-  const title = turnHeaderTitle(state, now, settledRoundMs)
-  const template = turnTemplate(state)
-  // An embedded reply renders as its own section and retires the activity
-  // list's clipped preview of the same text (pure duplication there).
-  const embedReply = settledRoundText !== undefined && settledRoundText !== ''
+  const { sessionLabel, displayThink, now, actions, preset, profileName, frozen } = context
+  const title = frozen ? endPhrase(state) : promptTitle(state)
+  const subtitle = cardSubtitle(sessionLabel, profileName)
+  const template = frozen
+    ? 'grey'
+    : state.running
+      ? 'blue'
+      : state.turnEndReason === 'completed'
+        ? 'green'
+        : state.turnEndReason === undefined
+          ? 'grey'
+          : 'red'
 
-  const activity = activityItems(state, now, displayThink, embedReply)
-  const sections: string[] = []
-  if (state.running) {
-    // Live card: always show the section, placeholder while the round waits
-    // for its first event.
-    sections.push(['##### 🧭 活动', ...(activity.length > 0 ? activity : ['- ⏳ 等待模型响应…'])].join('\n'))
-  } else if (activity.length > 0) {
-    // End-state card: no placeholder — an empty round (settled right before
-    // turn/end) simply omits the section instead of pretending to wait.
-    sections.push(['##### 🧭 活动', ...activity].join('\n'))
-  }
-  const subs = subagentItems(state)
-  if (subs.length > 0) {
-    const live = subagentRows(state).filter(row => row.outcome === undefined).length
-    sections.push([`##### 🧵 子代理${live > 0 ? ` · ⏳ ×${live}` : ''}`, ...subs].join('\n'))
-  }
-  const todo = todoSectionLines(state)
-  if (todo !== undefined) sections.push(todo.join('\n'))
-  // The embedded reply closes the sections — the stats footer (`---`) then
-  // seals the card, so the body sits exactly where the eye already is. The
-  // text ships verbatim through the same mojibake repair as body cards; a
-  // dangling fence (a max-tokens cut mid-code-block) is closed here so the
-  // `---` footer renders OUTSIDE the code block — a card-side repair only,
-  // the caller's roundText is never modified.
-  if (embedReply) {
-    sections.push(['##### 💬 Round 回复', closeOpenFence(repairMojibake(settledRoundText))].join('\n'))
-  }
-  const markdown = sections.join('\n\n')
+  const phase = turnPhase(state)
+  const phaseWord = phase.kind === 'ended'
+    ? endPhrase(state)
+    : phase.kind === 'stopping'
+      ? '⛔ 停止中'
+      : phase.kind === 'tool'
+        ? `🔧 ${phase.name}`
+        : phase.kind === 'thinking'
+          ? '🤔 thinking'
+          : phase.kind === 'subagent'
+            ? `⏳ subagent ×${phase.live}`
+            : '⚙️ processing'
+  const elapsed = state.roundStartedAt === undefined
+    ? 0
+    : Math.max(0, (phase.kind === 'ended' ? state.turnEndedAt ?? now : now) - state.roundStartedAt)
+  // The header now carries the user's prompt, so the orchestrator role badge
+  // moves to the status line — it stays visible without stealing the title.
+  const status = `**Round ${roundNumber(state)}** · ${phaseWord} · ${formatDuration(elapsed)}${orchestratorRoleBadge(state)}`
+
+  const activity = activityLines(state, now, displayThink).join('\n')
+  const lines = [status, ...(activity === '' ? [] : [activity])]
+  const markdown = lines.join('\n')
 
   const footer = buildFooter({
     ...footerFieldsOf(state, now),
-    // Session-level fact from the caller — spread last so the explicit
-    // context value always wins (footerFieldsOf has no preset source).
     ...(preset === undefined ? {} : { preset }),
-    // Round-level performance stats ride the settled card only (their values
-    // describe the round that just landed; the live card has no meaning for
-    // them yet).
-    ...(settledRoundMs !== undefined && state.lastRoundFirstTokenMs !== undefined
-      ? { firstTokenMs: state.lastRoundFirstTokenMs }
-      : {}),
-    ...(settledRoundMs !== undefined && state.lastRoundOutputTokens !== undefined && state.lastRoundOutputTokens > 0
-      ? { outputTokens: state.lastRoundOutputTokens }
-      : {}),
   })
 
   const elements: Array<Record<string, unknown>> = [
-    { tag: 'markdown', content: withStatsFooter(markdown, footer) },
+    { tag: 'markdown', content: markdown },
+    ...roundPanels(state),
+    ...foldedPanels(state),
   ]
-  if (actions?.stop === true) elements.push(roundActionButton('stop'))
-  if (actions?.continue === true) elements.push(roundActionButton('continue'))
+  // `---` + stats is the card's closing markdown element — after all panels,
+  // before the optional action button (buttons are their own element type).
+  const footerElement = statsFooterElement(footer)
+  if (footerElement !== undefined) elements.push(footerElement)
+  // A frozen end-of-turn card is read-only — never offer the stale stop
+  // gesture (the turn is over); buttons are added only for live cards.
+  if (!frozen && actions?.stop === true) elements.push(roundActionButton('stop'))
+  if (!frozen && actions?.continue === true) elements.push(roundActionButton('continue'))
 
   const card: Schema2Card = {
     schema: '2.0',
     config: { width_mode: 'fill' },
     header: {
       title: { tag: 'plain_text', content: title },
-      subtitle: { tag: 'plain_text', content: `dsh · ${sessionLabel}` },
+      subtitle: { tag: 'plain_text', content: subtitle },
       template,
     },
     body: { elements },
   }
-  return { card, hash: JSON.stringify([template, title, sessionLabel, markdown, footer, elements.length]) }
+  return { card, hash: JSON.stringify([template, title, subtitle, markdown, footer, elements]) }
+}
+
+/**
+ * The independent final-answer card sent at turn/end: header carries the end
+ * state, body carries a one-line meta line plus the LAST round's reply
+ * verbatim (mojibake repaired, dangling fence closed). An empty last reply
+ * (e.g. a pure-tool or aborted round) says so explicitly instead of shipping
+ * a blank card.
+ */
+export function buildFinalCard(state: RunState, context: CardContext): Schema2Card {
+  const subtitle = cardSubtitle(context.sessionLabel, context.profileName)
+  const meta = [
+    `Round ${state.rounds}`,
+    endPhrase(state),
+    `⏱ ${formatDuration(state.turnStartedAt !== undefined && state.turnEndedAt !== undefined
+      ? Math.max(0, state.turnEndedAt - state.turnStartedAt)
+      : 0)}`,
+    ...(state.model === undefined || state.model === '' ? [] : [`🤖 ${shortModelName(state.model)}`]),
+  ].join(' · ')
+  const body = state.lastRoundText.trim() === ''
+    ? `_本轮没有文字回复（终止原因：${state.turnEndReason ?? 'unknown'}）_`
+    : closeOpenFence(repairMojibake(state.lastRoundText))
+  const template = state.turnEndReason === 'error' || state.turnEndReason === 'blocked'
+    ? 'red'
+    : state.turnEndReason === 'aborted'
+      ? 'grey'
+      : 'green'
+  return {
+    schema: '2.0',
+    config: { width_mode: 'fill' },
+    header: {
+      title: { tag: 'plain_text', content: endPhrase(state) },
+      subtitle: { tag: 'plain_text', content: subtitle },
+      template,
+    },
+    body: { elements: [{ tag: 'markdown', content: `${meta}\n\n${body}` }] },
+  }
 }
 
 // ------------------------------------------------------------ quick actions --

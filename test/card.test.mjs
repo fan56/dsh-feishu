@@ -2,12 +2,15 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
   buildBodyCard,
+  buildFinalCard,
   buildFooter,
   buildSessionListAsMarkdown,
   buildSessionListCard,
   buildStatusCard,
   buildResumePickerCard,
+  buildPushCard,
   parseResumeAction,
+  parseRoundCardAction,
   footerFieldsOf,
   roundNumber,
   shortModelName,
@@ -21,142 +24,262 @@ function event(type, data, time, seq) {
   return { type, data, time, seq }
 }
 
-/** Markdown content of the turn card (first body element). */
+/** First markdown element of the turn card (status + activity). */
 function md(card) {
   return card.body.elements[0].content
 }
 
-test('running turn opens a schema 2.0 card: Round header, thinking phase, activity section', () => {
+/** All collapsible panels of a card, in order. */
+function panels(card) {
+  return card.body.elements.filter(el => el.tag === 'collapsible_panel')
+}
+
+/** Build a running state with `count` settled non-empty round replies. */
+function repliedState(count, opts = {}) {
   const state = initialRunState()
   foldBoundEvent(state, event('turn/start', { turn: 1 }, 1000, 1))
+  if (opts.prompt !== undefined) {
+    foldBoundEvent(state, event('user/message', { source: { kind: 'user' }, content: [{ type: 'text', text: opts.prompt }] }, 1010, 2))
+  }
+  for (let i = 1; i <= count; i++) {
+    foldBoundEvent(state, event('assistant/message', {
+      message: { content: [{ type: 'text', text: opts.text?.(i) ?? `reply ${i}` }] },
+    }, 1000 + i * 1000, 10 + i))
+  }
+  return state
+}
+
+// ----------------------------------------------------------- accumulating --
+
+test('running turn card: header = latest prompt first line over id8 · profile, blue template', () => {
+  const state = initialRunState()
+  foldBoundEvent(state, event('turn/start', { turn: 1 }, 1000, 1))
+  foldBoundEvent(state, event('user/message', { source: { kind: 'user' }, content: [{ type: 'text', text: 'fix the login bug\nwith a regression test' }] }, 1010, 2))
   foldBoundStreamChunk(state, { type: 'reasoning-delta', text: 'pondering' }, 1100)
-  const { card, hash } = buildStatusCard(state, { sessionLabel: 'repo · ab12cd34', displayThink: false, now: 2200 })
+  const { card, hash } = buildStatusCard(state, {
+    sessionLabel: 'ab12cd34', profileName: 'desktop', displayThink: false, now: 2200,
+  })
   assert.equal(card.schema, '2.0')
   assert.equal(card.header.template, 'blue')
-  assert.equal(card.header.title.content, 'Round 1 · 🤔 thinking · 1s')
-  assert.equal(card.header.subtitle.content, 'dsh · repo · ab12cd34')
-  assert.equal(card.body.elements[0].tag, 'markdown')
-  assert.match(md(card), /^##### 🧭 活动/)
-  assert.match(md(card), /- 🤔 thinking · 1s/)
+  assert.equal(card.header.title.content, 'fix the login bug')
+  assert.equal(card.header.subtitle.content, 'ab12cd34 · desktop')
+  // Status line + one-line think activity, no folded panels yet.
+  assert.match(md(card), /^\*\*Round 1\*\* · 🤔 thinking · 1s\n🤔 think · 1s$/)
+  assert.equal(panels(card).length, 0)
   assert.ok(hash.length > 0)
 })
 
-test('a fresh turn with no events yet shows a waiting placeholder', () => {
+test('header prompt: missing / non-human / blank lines fall back; >60 chars clipped; subtitle omits unknown profile', () => {
   const state = initialRunState()
   foldBoundEvent(state, event('turn/start', { turn: 1 }, 1000, 1))
-  const card = buildStatusCard(state, { sessionLabel: 'x', displayThink: false, now: 1000 }).card
-  assert.equal(card.header.title.content, 'Round 1 · ⚙️ processing')
-  assert.match(md(card), /- ⏳ 等待模型响应…/)
+  const ctx = { sessionLabel: 'x', displayThink: false, now: 1000 }
+  assert.equal(buildStatusCard(state, ctx).card.header.title.content, '（无用户提问）')
+  assert.equal(buildStatusCard(state, ctx).card.header.subtitle.content, 'x')
+  foldBoundEvent(state, event('user/message', { source: { kind: 'goal' }, content: [{ type: 'text', text: 'goal injected' }] }, 1010, 2))
+  assert.equal(buildStatusCard(state, ctx).card.header.title.content, '（无用户提问）')
+  foldBoundEvent(state, event('user/message', { source: { kind: 'user' }, content: [{ type: 'text', text: '\n\n   \nreal question' }] }, 1020, 3))
+  assert.equal(buildStatusCard(state, ctx).card.header.title.content, 'real question')
+  foldBoundEvent(state, event('user/message', { source: { kind: 'steering' }, content: [{ type: 'text', text: 'x'.repeat(80) }] }, 1030, 4))
+  const clipped = buildStatusCard(state, ctx).card.header.title.content
+  assert.equal(clipped.length, 60)
+  assert.ok(clipped.endsWith('…'))
 })
 
-test('tool phase: header carries the tool name; settled tools list below; LLM message bullet', () => {
+test('status line carries round number, phase and elapsed; fresh turn has no activity lines', () => {
   const state = initialRunState()
   foldBoundEvent(state, event('turn/start', { turn: 1 }, 1000, 1))
-  foldBoundEvent(state, event('tool/call', { callId: 'c1', name: 'bash', arguments: '' }, 2000, 2))
-  let card = buildStatusCard(state, { sessionLabel: 'x', displayThink: false, now: 3000 }).card
-  assert.equal(card.header.title.content, 'Round 1 · 🔧 bash · 1s')
-  assert.match(md(card), /- 🔧 bash · ⏳ 1s/)
-  foldBoundEvent(state, event('tool/result', { callId: 'c1', message: { content: [{ toolCallId: 'c1', isError: false, content: [] }] } }, 2600, 3))
-  foldBoundEvent(state, event('assistant/message', { message: { content: [{ type: 'text', text: 'scanned the repo\nnext: fix tests' }] } }, 2700, 4))
+  let card = buildStatusCard(state, { sessionLabel: 'x', displayThink: false, now: 1000 }).card
+  assert.equal(md(card), '**Round 1** · ⚙️ processing · 0s')
+  foldBoundEvent(state, event('tool/call', { callId: 'c', name: 'bash', arguments: '' }, 2000, 2))
   card = buildStatusCard(state, { sessionLabel: 'x', displayThink: false, now: 3000 }).card
-  assert.match(md(card), /- 🔧 bash · ✔ 1s/)
-  // Latest LLM message renders as one clipped bullet (its last visible line).
-  assert.match(md(card), /- 💬 _next: fix tests_/)
-  // One assistant message landed → round 2 is now in flight.
-  assert.equal(card.header.title.content, 'Round 2 · ⚙️ processing')
+  assert.match(md(card), /^\*\*Round 1\*\* · 🔧 bash · 2s\n🔧 bash · ⏳ 1s$/)
 })
 
-test('subagent phase: header shows pending subagents; section lists status + last line', () => {
+test('orchestrator role badge rides the status line, not the prompt header', () => {
   const state = initialRunState()
   foldBoundEvent(state, event('turn/start', { turn: 1 }, 1000, 1))
-  foldBoundEvent(state, event('tool-workflow/agent-start', { runId: 'r', seq: 1, label: 'oldfox', childId: 'c2aa' }, 1100, 2))
-  foldBoundEvent(state, event('tool-workflow/agent-start', { runId: 'r', seq: 2, label: 'workhorse', childId: 'c1bb' }, 1200, 3))
-  foldChildEvent(state, 'c1bb', event('tool/call', { callId: 't', name: 'bash', arguments: '' }, 1250, 4))
-  foldChildEvent(state, 'c1bb', event('assistant/message', { message: { content: [{ type: 'text', text: 'digging' }] } }, 1300, 5))
-  const card = buildStatusCard(state, { sessionLabel: 'x', displayThink: false, now: 1400 }).card
-  assert.equal(card.header.title.content, 'Round 1 · ⏳ subagent ×2')
-  assert.match(md(card), /##### 🧵 子代理 · ⏳ ×2/)
-  // Running row: label, rounds, last tool, then the last output line (italic).
-  assert.match(md(card), /- workhorse·c1bb · ⏳ round 1 · 🔧 bash · _digging_/)
-  assert.match(md(card), /- oldfox·c2aa · ⏳ round 0/)
+  foldBoundEvent(state, event('user/message', { source: { kind: 'user' }, content: [{ type: 'text', text: 'do the thing' }] }, 1010, 2))
+  foldBoundEvent(state, event('plugin:dsh-orchestrator/role', { role: 'executor', reason: 'handoff', plan: null, reviewRound: 0 }, 1100, 3))
+  const card = buildStatusCard(state, { sessionLabel: 'x', displayThink: false, now: 1200 }).card
+  assert.equal(card.header.title.content, 'do the thing')
+  assert.equal(md(card).split('\n')[0], '**Round 1** · ⚙️ processing · 0s · 🔧 Executor')
 })
 
-test('settled subagents keep their outcome row and drop the live counter', () => {
-  const state = initialRunState()
-  foldBoundEvent(state, event('turn/start', { turn: 1 }, 1000, 1))
-  foldBoundEvent(state, event('tool-workflow/agent-start', { runId: 'r', seq: 1, label: 'oldfox', childId: 'c2aa' }, 1100, 2))
-  foldBoundEvent(state, event('tool-workflow/agent-start', { runId: 'r', seq: 2, label: 'workhorse', childId: 'c1bb' }, 1200, 3))
-  foldBoundEvent(state, event('tool-workflow/agent-end', { runId: 'r', seq: 1, outcome: 'completed' }, 1300, 4))
-  const card = buildStatusCard(state, { sessionLabel: 'x', displayThink: false, now: 1400 }).card
-  assert.equal(card.header.title.content, 'Round 1 · ⏳ subagent ×1')
-  assert.match(md(card), /##### 🧵 子代理 · ⏳ ×1/)
-  assert.match(md(card), /- oldfox·c2aa · ✔ 完成/)
-})
-
-test('completed turn finalizes green with total rounds; error turn finalizes red', () => {
-  const ok = initialRunState()
-  foldBoundEvent(ok, event('turn/start', { turn: 1 }, 1000, 1))
-  foldBoundEvent(ok, event('assistant/message', { message: { content: [{ type: 'text', text: 'done' }] } }, 2000, 2))
-  foldBoundEvent(ok, event('turn/end', { turn: 1, reason: { kind: 'completed' } }, 4000, 3))
-  const okCard = buildStatusCard(ok, { sessionLabel: 'x', displayThink: false, now: 4000 }).card
-  assert.equal(okCard.header.template, 'green')
-  assert.equal(okCard.header.title.content, 'Round 1 · ✅ 完成 · 3s')
-
-  const bad = initialRunState()
-  foldBoundEvent(bad, event('turn/start', { turn: 1 }, 1000, 1))
-  foldBoundEvent(bad, event('turn/end', { turn: 1, reason: { kind: 'error', error: {} } }, 4000, 2))
-  const badCard = buildStatusCard(bad, { sessionLabel: 'x', displayThink: false, now: 4000 }).card
-  assert.equal(badCard.header.template, 'red')
-  assert.match(badCard.header.title.content, /❌ 失败/)
-})
-
-test('todo section: ☑ x/z status on the first line, GFM task list below', () => {
-  const state = initialRunState()
-  foldBoundEvent(state, event('turn/start', { turn: 1 }, 1000, 1))
-  foldBoundEvent(state, event('todo/write', { todos: [
-    { content: 'one', status: 'completed' },
-    { content: 'two', status: 'in_progress' },
-    { content: 'three', status: 'pending' },
-  ] }, 1100, 2))
-  const lines = md(buildStatusCard(state, { sessionLabel: 'x', displayThink: false, now: 1200 }).card).split('\n')
-  const todoStart = lines.findIndex(line => line.startsWith('##### 📋 Todo'))
-  assert.equal(lines[todoStart], '##### 📋 Todo · ☑ 1/3')
-  assert.equal(lines[todoStart + 1], '- [x] one')
-  assert.equal(lines[todoStart + 2], '- [ ] ◐ two')
-  assert.equal(lines[todoStart + 3], '- [ ] three')
-})
-
-test('todo section stays visible when everything is done', () => {
-  const state = initialRunState()
-  foldBoundEvent(state, event('turn/start', { turn: 1 }, 1000, 1))
-  foldBoundEvent(state, event('todo/write', { todos: [
-    { content: 'one', status: 'completed' },
-    { content: '', status: 'completed' },
-  ] }, 1100, 2))
-  const lines = md(buildStatusCard(state, { sessionLabel: 'x', displayThink: false, now: 1200 }).card).split('\n')
-  assert.equal(lines.find(line => line.startsWith('##### 📋 Todo')), '##### 📋 Todo · ☑ 2/2 · 全部完成')
-  // The empty-title item still counts toward x/z but renders no bullet.
-  assert.ok(!lines.includes('- [x] '))
-})
-
-test('think tail renders in the activity bullet only when displayThink is on', () => {
+test('think tail shows on the think line only when displayThink is on', () => {
   const state = initialRunState()
   foldBoundEvent(state, event('turn/start', { turn: 1 }, 1000, 1))
   foldBoundStreamChunk(state, { type: 'reasoning-delta', text: 'deep thought' }, 1100)
   const off = md(buildStatusCard(state, { sessionLabel: 'x', displayThink: false, now: 2000 }).card)
   assert.doesNotMatch(off, /deep thought/)
   const on = md(buildStatusCard(state, { sessionLabel: 'x', displayThink: true, now: 2000 }).card)
-  assert.match(on, /- 🤔 thinking · 1s — _deep thought_/)
+  assert.match(on, /🤔 think · 1s — _deep thought_/)
+})
+
+test('in-flight tool shows only its own line; settled toolDetail digest lives in toolHistory', () => {
+  const state = initialRunState('brief')
+  foldBoundEvent(state, event('turn/start', { turn: 1 }, 1000, 1))
+  foldBoundEvent(state, event('tool/call', { callId: 'c1', name: 'bash', arguments: '{"command":"npm test"}' }, 1100, 2))
+  let card = buildStatusCard(state, { sessionLabel: 'x', displayThink: false, now: 1600 }).card
+  assert.match(md(card), /🔧 bash · ⏳ 1s/)
+  assert.doesNotMatch(md(card), /⮡ /, 'the in-flight tool has no settled digest yet')
+  // The digest lands when the tool settles — toolHistory keeps it for the
+  // activity line even though no tool is in flight any more.
+  foldBoundEvent(state, event('tool/result', { callId: 'c1', isError: false }, 1500, 3))
+  assert.equal(state.toolHistory[0].detail, '{"command":"npm test"}')
+  card = buildStatusCard(state, { sessionLabel: 'x', displayThink: false, now: 1600 }).card
+  assert.match(md(card), /⮡ \{"command":"npm test"\}/)
+})
+
+test('streaming text lands as one ✍️ line; landing the message removes it and adds a folded reply panel', () => {
+  const state = initialRunState()
+  foldBoundEvent(state, event('turn/start', { turn: 1 }, 1000, 1))
+  foldBoundStreamChunk(state, { type: 'text-delta', text: 'the fix is in\nwriting tests now' }, 1100)
+  let card = buildStatusCard(state, { sessionLabel: 'x', displayThink: false, now: 2000 }).card
+  assert.match(md(card), /✍️ _writing tests now_/)
+  foldBoundEvent(state, event('assistant/message', { message: { content: [{ type: 'text', text: 'the fix is in' }] } }, 1200, 3))
+  card = buildStatusCard(state, { sessionLabel: 'x', displayThink: false, now: 2000 }).card
+  assert.doesNotMatch(md(card), /✍️/)
+  assert.equal(panels(card).length, 1)
+  assert.match(panels(card)[0].elements[0].content, /the fix is in/)
+})
+
+test('reply panels are in settlement order (old first), collapsed, titled by a clipped first line', () => {
+  const state = repliedState(3, { text: i => `reply number ${i}\nsecond line ${i}` })
+  const card = buildStatusCard(state, { sessionLabel: 'x', displayThink: false, now: 5000 }).card
+  const ps = panels(card)
+  assert.equal(ps.length, 3)
+  assert.deepEqual(ps.map(p => p.expanded), [false, false, false])
+  assert.match(ps[0].header.title.content, /Round 1.*reply number 1/)
+  assert.match(ps[2].header.title.content, /Round 3.*reply number 3/)
+  assert.equal(ps[0].elements[0].content, 'reply number 1\nsecond line 1')
+})
+
+test('panel body repairs mojibake and closes a dangling code fence; title clips to 48 chars', () => {
+  const state = repliedState(2, { text: i => i === 1 ? '很高兴见到你 ðŸ˜Š' : '```ts\nconst x = ' + 'y'.repeat(60) })
+  const card = buildStatusCard(state, { sessionLabel: 'x', displayThink: false, now: 5000 }).card
+  const ps = panels(card)
+  assert.match(ps[0].elements[0].content, /很高兴见到你 😊/)
+  assert.ok(ps[1].elements[0].content.endsWith('\n```')) // synthetic closer
+  assert.ok(ps[1].header.title.content.length <= 48 + 20) // clipped + prefix
+})
+
+test('panel budget: per-panel 4000 chars and total 18000 — oldest panels dropped with a notice', () => {
+  const state = repliedState(6, { text: i => `round ${i}: ${'a'.repeat(5000)}` })
+  const card = buildStatusCard(state, { sessionLabel: 'x', displayThink: false, now: 10_000 }).card
+  const elements = card.body.elements
+  const notice = elements.find(el => typeof el.content === 'string' && el.content.includes('更早'))
+  assert.ok(notice)
+  assert.match(notice.content, /更早 \d+ 轮（已省略）/)
+  const ps = panels(card)
+  assert.ok(ps.length < 6)
+  for (const p of ps) assert.ok(p.elements[0].content.length <= 4000 + 30) // truncation notice
+  // The newest round is always kept.
+  assert.match(ps.at(-1).header.title.content, /Round 6/)
+})
+
+test('empty-text rounds get no panel even though their counter advances', () => {
+  const state = initialRunState()
+  foldBoundEvent(state, event('turn/start', { turn: 1 }, 1000, 1))
+  foldBoundEvent(state, event('assistant/message', { message: { content: [] } }, 2000, 2))
+  foldBoundEvent(state, event('assistant/message', { message: { content: [{ type: 'text', text: 'done' }] } }, 3000, 3))
+  const card = buildStatusCard(state, { sessionLabel: 'x', displayThink: false, now: 3000 }).card
+  assert.equal(panels(card).length, 1)
+  assert.match(panels(card)[0].header.title.content, /Round 2/)
+})
+
+test('subagent and Todo sections render as collapsed panels after the round panels', () => {
+  const state = repliedState(1)
+  foldBoundEvent(state, event('tool-workflow/agent-start', { runId: 'r', seq: 1, label: 'oldfox', childId: 'c2aa' }, 1100, 2))
+  foldBoundEvent(state, event('todo/write', { todos: [
+    { content: 'one', status: 'completed' },
+    { content: 'two', status: 'in_progress' },
+  ] }, 1200, 3))
+  const card = buildStatusCard(state, { sessionLabel: 'x', displayThink: false, now: 3000 }).card
+  const ps = panels(card)
+  assert.equal(ps.length, 3)
+  assert.deepEqual(ps.map(p => p.expanded), [false, false, false])
+  assert.match(ps[1].header.title.content, /子代理/)
+  assert.match(ps[1].elements[0].content, /oldfox·c2aa · ⏳ round 0/)
+  assert.match(ps[2].header.title.content, /Todo · ☑ 1\/2/)
+  assert.match(ps[2].elements[0].content, /- \[x\] one/)
+  assert.match(ps[2].elements[0].content, /- \[ \] ◐ two/)
+})
+
+test('stats footer is the LAST markdown element behind a divider (no Round repeat in the body)', () => {
+  const state = repliedState(1)
+  foldBoundEvent(state, event('request/header', { header: { config: { provider: 'p', model: 'm', reasoningEffort: 'high' } } }, 1015, 5))
+  foldBoundEvent(state, event('request/context', { contextWindow: 1000 }, 1016, 6))
+  foldBoundEvent(state, event('assistant/message', {
+    usage: { inputTokens: 400, outputTokens: 100 },
+    message: { content: [{ type: 'text', text: 'x' }] },
+  }, 2000, 7))
+  const { card, hash } = buildStatusCard(state, { sessionLabel: 'x', displayThink: false, now: 2000 })
+  const last = card.body.elements.at(-1)
+  assert.equal(last.tag, 'markdown')
+  assert.ok(last.content.startsWith('---\n\n'))
+  assert.match(last.content, /⏱ 1s · 🤖 m · 🧠 high · 📊 ctx 50%/)
+  // The status line is the only place Round appears — not in the footer.
+  assert.doesNotMatch(last.content, /Round /)
+  assert.ok(hash.includes('🧠 high'))
+})
+
+test('frozen process card: grey header, end phrase title, no action button, panels retained', () => {
+  const state = repliedState(2)
+  foldBoundEvent(state, event('turn/end', { turn: 1, reason: { kind: 'completed' } }, 4000, 20))
+  const card = buildStatusCard(state, {
+    sessionLabel: 'x', displayThink: false, now: 4000, frozen: true, actions: { stop: true },
+  }).card
+  assert.equal(card.header.template, 'grey')
+  assert.equal(card.header.title.content, '✅ 完成')
+  assert.equal(panels(card).length, 2)
+  assert.ok(!card.body.elements.some(el => el.tag === 'button'))
+})
+
+test('template colors follow the end reason: green / red / grey', () => {
+  const ctx = { sessionLabel: 'x', displayThink: false, now: 4000 }
+  for (const [reason, template] of [['completed', 'green'], ['error', 'red'], ['aborted', 'red']]) {
+    const state = repliedState(1)
+    foldBoundEvent(state, event('turn/end', { turn: 1, reason: { kind: reason } }, 4000, 20))
+    assert.equal(buildStatusCard(state, ctx).card.header.template, template)
+  }
 })
 
 test('hash changes with content, not with an identical rebuild', () => {
-  const state = initialRunState()
-  foldBoundEvent(state, event('turn/start', { turn: 1 }, 1000, 1))
-  const context = { sessionLabel: 'x', displayThink: false, now: 2000 }
-  const first = buildStatusCard(state, context)
-  assert.equal(first.hash, buildStatusCard(state, context).hash)
-  foldBoundEvent(state, event('tool/call', { callId: 'c', name: 'bash', arguments: '' }, 2100, 2))
-  assert.notEqual(first.hash, buildStatusCard(state, context).hash)
+  const state = repliedState(1)
+  const ctx = { sessionLabel: 'x', displayThink: false, now: 2000 }
+  const first = buildStatusCard(state, ctx)
+  assert.equal(first.hash, buildStatusCard(state, ctx).hash)
+  foldBoundEvent(state, event('assistant/message', { message: { content: [{ type: 'text', text: 'another' }] } }, 2100, 9))
+  assert.notEqual(first.hash, buildStatusCard(state, ctx).hash)
+})
+
+// ------------------------------------------------------------- final card --
+
+test('final card: end-state header, one meta line, last reply verbatim; colors by reason', () => {
+  const state = repliedState(2, { text: i => i === 2 ? 'the final answer' : 'earlier' })
+  foldBoundEvent(state, event('turn/end', { turn: 1, reason: { kind: 'completed' } }, 5000, 20))
+  const card = buildFinalCard(state, { sessionLabel: 'ab12cd34', profileName: 'desktop', displayThink: false, now: 5000 })
+  assert.equal(card.schema, '2.0')
+  assert.equal(card.header.template, 'green')
+  assert.equal(card.header.title.content, '✅ 完成')
+  assert.equal(card.header.subtitle.content, 'ab12cd34 · desktop')
+  const body = card.body.elements[0].content
+  assert.match(body, /^Round 2 · ✅ 完成 · ⏱ 4s/)
+  assert.ok(body.includes('the final answer'))
+  assert.ok(!body.includes('earlier'))
+})
+
+test('final card: error red, aborted grey, empty last reply explicit notice, mojibake/fence repaired', () => {
+  const base = initialRunState()
+  foldBoundEvent(base, event('turn/start', { turn: 1 }, 1000, 1))
+  foldBoundEvent(base, event('turn/end', { turn: 1, reason: { kind: 'error', error: {} } }, 2000, 2))
+  const ctx = { sessionLabel: 'x', displayThink: false, now: 2000 }
+  assert.equal(buildFinalCard(base, ctx).header.template, 'red')
+  assert.match(buildFinalCard(base, ctx).body.elements[0].content, /本轮没有文字回复（终止原因：error）/)
+  const aborted = { ...base, turnEndReason: 'aborted' }
+  assert.equal(buildFinalCard(aborted, ctx).header.template, 'grey')
+  const repair = { ...base, turnEndReason: 'completed', lastRoundText: '```ts\nconst x = 1' }
+  assert.ok(buildFinalCard(repair, ctx).body.elements[0].content.endsWith('\n```'))
 })
 
 // ------------------------------------------------------------------- phase --
@@ -172,7 +295,7 @@ test('turnPhase: tool beats thinking beats subagents; processing is the fallback
   foldBoundEvent(state, event('tool/call', { callId: 'c', name: 'bash', arguments: '' }, 1300, 4))
   assert.equal(turnPhase(state).kind, 'tool') // a live tool beats everything
   foldBoundEvent(state, event('tool/result', { message: { content: [] } }, 1400, 5))
-  foldBoundEvent(state, event('assistant/message', { message: { content: [{ type: 'text', text: 'x' }] } }, 1500, 6)) // clears thinking
+  foldBoundEvent(state, event('assistant/message', { message: { content: [{ type: 'text', text: 'x' }] } }, 1500, 6))
   assert.equal(turnPhase(state).kind, 'subagent') // children still running
   foldBoundEvent(state, event('tool-workflow/agent-end', { runId: 'r', seq: 1, outcome: 'completed' }, 1600, 7))
   assert.equal(turnPhase(state).kind, 'processing')
@@ -199,15 +322,8 @@ test('turnHeaderTitle and turnEndIcon cover the remaining reasons', () => {
 
 test('buildBodyCard ships the body verbatim in a schema 2.0 markdown element', () => {
   const body = [
-    '**done** · rounds 3',
-    '- item one',
-    '- item two',
-    '```bash',
-    'echo hi',
-    '```',
-    '| a | b |',
-    '| --- | --- |',
-    '| 1 | 2 |',
+    '**done** · rounds 3', '- item one', '- item two',
+    '```bash', 'echo hi', '```', '| a | b |', '| --- | --- |', '| 1 | 2 |',
   ].join('\n')
   const card = buildBodyCard(body)
   assert.equal(card.schema, '2.0')
@@ -215,133 +331,15 @@ test('buildBodyCard ships the body verbatim in a schema 2.0 markdown element', (
   assert.equal(card.header, undefined)
   assert.equal(card.body.elements.length, 1)
   assert.equal(card.body.elements[0].tag, 'markdown')
-  // Verbatim — no legacy downgrade conversion touches the body.
   assert.equal(card.body.elements[0].content, body)
-})
-
-test('a settled round card headers "Round N · 💬 回复 · duration" while the turn runs on', () => {
-  const state = initialRunState()
-  foldBoundEvent(state, event('turn/start', { turn: 1 }, 1000, 1))
-  foldBoundEvent(state, event('tool/call', { callId: 'c', name: 'bash', arguments: '' }, 1100, 2))
-  foldBoundEvent(state, event('tool/result', { message: { content: [] } }, 3200, 3))
-  foldBoundEvent(state, event('assistant/message', { message: { content: [{ type: 'text', text: 'scanned' }] } }, 4000, 4))
-  const card = buildStatusCard(state, { sessionLabel: 'x', displayThink: false, now: 4000, settledRoundMs: 3000 }).card
-  assert.equal(card.header.title.content, 'Round 1 · 💬 回复 · 3s')
-  assert.equal(card.header.template, 'blue') // the turn is still running
-  // The round's message is the activity's LLM line.
-  assert.match(card.body.elements[0].content, /- 💬 _scanned_/)
-})
-
-function settledRoundState() {
-  const state = initialRunState()
-  foldBoundEvent(state, event('turn/start', { turn: 1 }, 1000, 1))
-  foldBoundEvent(state, event('tool/call', { callId: 'c', name: 'bash', arguments: '' }, 1100, 2))
-  foldBoundEvent(state, event('tool/result', { message: { content: [] } }, 3200, 3))
-  foldBoundEvent(state, event('assistant/message', { message: { content: [{ type: 'text', text: 'scanned the repo\nnext: fix tests' }] } }, 4000, 4))
-  return state
-}
-
-test('an embedded settle card renders the round body as the last section, before the stats footer', () => {
-  const state = settledRoundState()
-  const content = md(buildStatusCard(state, {
-    sessionLabel: 'x', displayThink: false, now: 4000, settledRoundMs: 3000,
-    settledRoundText: 'scanned the repo\nnext: fix tests',
-  }).card)
-  // The reply section carries the body verbatim under its heading…
-  assert.match(content, /##### 💬 Round 回复\nscanned the repo\nnext: fix tests/)
-  // …after the activity section…
-  assert.ok(content.indexOf('##### 🧭 活动') < content.indexOf('##### 💬 Round 回复'))
-  // …and before the `---` stats footer.
-  assert.ok(content.indexOf('##### 💬 Round 回复') < content.indexOf('---'))
-})
-
-test('an embedded settle card drops the clipped 💬 preview line; the live card keeps it', () => {
-  const state = settledRoundState()
-  const settled = md(buildStatusCard(state, {
-    sessionLabel: 'x', displayThink: false, now: 4000, settledRoundMs: 3000,
-    settledRoundText: 'scanned the repo\nnext: fix tests',
-  }).card)
-  assert.ok(!settled.includes('- 💬 _'))
-  const live = md(buildStatusCard(state, { sessionLabel: 'x', displayThink: false, now: 4000 }).card)
-  assert.match(live, /- 💬 _next: fix tests_/)
-})
-
-test('an empty settledRoundText renders no reply section (and keeps the preview line)', () => {
-  const state = settledRoundState()
-  for (const settledRoundText of [undefined, '']) {
-    const content = md(buildStatusCard(state, { sessionLabel: 'x', displayThink: false, now: 4000, settledRoundMs: 3000, settledRoundText }).card)
-    assert.ok(!content.includes('##### 💬 Round 回复'))
-    assert.match(content, /- 💬 _next: fix tests_/)
-  }
-})
-
-test('the embedded reply passes through the same mojibake repair as body cards', () => {
-  const state = settledRoundState()
-  const content = md(buildStatusCard(state, {
-    sessionLabel: 'x', displayThink: false, now: 4000, settledRoundMs: 3000,
-    settledRoundText: '很高兴见到你 ðŸ˜Š',
-  }).card)
-  assert.match(content, /##### 💬 Round 回复\n很高兴见到你 😊/)
-})
-
-test('an embedded reply cut off inside a code fence gets the fence closed so the footer stays outside the block', () => {
-  const state = settledRoundState()
-  const content = md(buildStatusCard(state, {
-    sessionLabel: 'x', displayThink: false, now: 4000, settledRoundMs: 3000,
-    settledRoundText: 'look:\n```ts\nconst x = 1', // a max-tokens cut mid-fence
-  }).card)
-  // A closing fence line is appended at the end of the reply body…
-  assert.ok(content.includes('##### 💬 Round 回复\nlook:\n```ts\nconst x = 1\n```'))
-  // …and the `---` divider + stats footer follow OUTSIDE the code block.
-  assert.ok(content.includes('const x = 1\n```\n\n---\n\n'))
-})
-
-test('an embedded reply with balanced fences gains no synthetic closer', () => {
-  const state = settledRoundState()
-  const content = md(buildStatusCard(state, {
-    sessionLabel: 'x', displayThink: false, now: 4000, settledRoundMs: 3000,
-    settledRoundText: '```ts\nconst x = 1\n```',
-  }).card)
-  // The balanced body renders verbatim straight into the divider — untouched.
-  assert.ok(content.includes('##### 💬 Round 回复\n```ts\nconst x = 1\n```\n\n---\n\n'))
-})
-
-test('an embedded reply changes the card hash (beat skips only identical rebuilds)', () => {
-  const state = settledRoundState()
-  const base = { sessionLabel: 'x', displayThink: false, now: 4000, settledRoundMs: 3000 }
-  const without = buildStatusCard(state, base)
-  const withText = buildStatusCard(state, { ...base, settledRoundText: 'scanned the repo\nnext: fix tests' })
-  assert.notEqual(without.hash, withText.hash)
-  assert.equal(withText.hash, buildStatusCard(state, { ...base, settledRoundText: 'scanned the repo\nnext: fix tests' }).hash)
-})
-
-test('an ended card with no round activity omits the activity section entirely', () => {
-  const state = initialRunState()
-  foldBoundEvent(state, event('turn/start', { turn: 1 }, 1000, 1))
-  foldBoundEvent(state, event('assistant/message', { message: { content: [{ type: 'text', text: 'done' }] } }, 2000, 2))
-  foldBoundEvent(state, event('turn/end', { turn: 1, reason: { kind: 'completed' } }, 2100, 3))
-  const before = buildStatusCard(state, { sessionLabel: 'x', displayThink: false, now: 2100 }).card
-  // End-state card built right after the last settlement: no half-open round
-  // story — the section disappears instead of showing a waiting placeholder.
-  // (This card shape is produced by finalizeTurn patching the provisional
-  // next-round card once beginRound already cleared the activity.)
-  const mdEnd = buildStatusCard({ ...state, toolHistory: [], lastAssistantLine: undefined }, { sessionLabel: 'x', displayThink: false, now: 2000 }).card
-  assert.ok(mdEnd.body.elements[0].content.includes('##### 🧭 活动') === false)
-  assert.ok(before.body.elements[0].content.includes('##### 🧭 活动'))
 })
 
 // ------------------------------------------------------------------ footer --
 
 test('buildFooter renders every field in order with · separators', () => {
   const line = buildFooter({
-    elapsedMs: 754_000,
-    rounds: 8,
-    model: 'org/deepseek-v4',
-    contextPercent: 43.2,
-    cacheHitPercent: 85.04,
-    toolCalls: 23,
-    thinking: 'high',
-    preset: 'standard',
+    elapsedMs: 754_000, rounds: 8, model: 'org/deepseek-v4', contextPercent: 43.2,
+    cacheHitPercent: 85.04, toolCalls: 23, thinking: 'high', preset: 'standard',
   })
   assert.equal(line, '⏱ 12m34s · 🤖 deepseek-v4 · 🧠 high · 🧩 standard · 📊 ctx 43% · ⚡ CH 85.0% · 🔧 23 calls')
 })
@@ -349,43 +347,36 @@ test('buildFooter renders every field in order with · separators', () => {
 test('buildFooter omits missing fields without leaving separators', () => {
   assert.equal(buildFooter({}), '')
   assert.equal(buildFooter({ model: 'deepseek-v4' }), '🤖 deepseek-v4')
-  // Zero counters are noise, not data — skipped like unknown fields.
   assert.equal(buildFooter({ toolCalls: 0, elapsedMs: 5000 }), '⏱ 5s')
 })
 
 test('buildFooter falls back from percent to raw tokens; CH stays absent without cache data', () => {
-  const withPercent = buildFooter({ contextPercent: -5, contextTokens: 12_300 })
-  assert.match(withPercent, /📊 ctx 0%/) // clamped, percent wins when present
-  const tokensOnly = buildFooter({ contextTokens: 950 })
-  assert.equal(tokensOnly, '📊 ctx 950')
+  assert.match(buildFooter({ contextPercent: -5, contextTokens: 12_300 }), /📊 ctx 0%/)
+  assert.equal(buildFooter({ contextTokens: 950 }), '📊 ctx 950')
   assert.equal(buildFooter({ contextTokens: 1_234_000 }), '📊 ctx 1.2M')
-  // A gateway that reports no cache usage (zhipu GLM) → no CH segment at all.
   assert.ok(!buildFooter({ contextPercent: 43, cacheHitPercent: undefined }).includes('CH'))
 })
 
-test('buildFooter shows the thinking level only when known', () => {
+test('buildFooter shows thinking/preset only when known; ttft and output tokens when present', () => {
   assert.equal(buildFooter({ thinking: 'medium' }), '🧠 medium')
   assert.equal(buildFooter({ thinking: 'off' }), '🧠 off')
   assert.equal(buildFooter({}), '')
-})
-
-test('buildFooter shows the preset only when known', () => {
   assert.equal(buildFooter({ preset: 'standard' }), '🧩 standard')
-  // Unknown/empty preset leaves the field out — no dangling separator.
-  assert.equal(buildFooter({ preset: undefined, model: 'm' }), '🤖 m')
   assert.equal(buildFooter({ preset: '', model: 'm' }), '🤖 m')
+  assert.equal(buildFooter({ firstTokenMs: 250 }), '⚡ ttft 250ms')
+  assert.equal(buildFooter({ outputTokens: 850 }), '📤 850 tok')
+  assert.equal(buildFooter({ firstTokenMs: 1200, outputTokens: 2500 }), '⚡ ttft 1s · 📤 2.5k tok')
+  assert.equal(buildFooter({ outputTokens: 0 }), '')
 })
 
 test('footerFieldsOf derives fields from the run state and clock', () => {
-  // No request/header seen yet → the thinking level is unknown, field omitted.
   assert.equal(footerFieldsOf(initialRunState(), 0).thinking, undefined)
   const state = initialRunState()
   foldBoundEvent(state, event('turn/start', { turn: 1 }, 1000, 1))
   foldBoundEvent(state, event('request/header', { header: { config: { provider: 'p', model: 'org/deepseek-v4' } } }, 1100, 2))
   foldBoundEvent(state, event('request/context', { contextWindow: 1000 }, 1200, 3))
   foldBoundEvent(state, event('assistant/message', {
-    usage: { inputTokens: 400, outputTokens: 100 },
-    message: { content: [{ type: 'text', text: 'x' }] },
+    usage: { inputTokens: 400, outputTokens: 100 }, message: { content: [{ type: 'text', text: 'x' }] },
   }, 1300, 4))
   foldBoundEvent(state, event('tool/call', { callId: 'c', name: 'bash', arguments: '' }, 1400, 5))
   foldBoundEvent(state, event('tool/result', { message: { content: [] } }, 1500, 6))
@@ -393,12 +384,9 @@ test('footerFieldsOf derives fields from the run state and clock', () => {
   assert.equal(fields.model, 'org/deepseek-v4')
   assert.equal(fields.elapsedMs, 1000)
   assert.equal(fields.toolCalls, 1)
-  // 500 tokens of a 1000-token window → 50%.
   assert.equal(fields.contextPercent, 50)
   assert.equal(fields.contextTokens, undefined)
-  // Usage carried no cache components → CH stays absent, not a fake 0.0%.
   assert.equal(fields.cacheHitPercent, undefined)
-  // Header seen, effort absent → off (not omitted); a real level renders verbatim.
   assert.equal(fields.thinking, 'off')
 })
 
@@ -410,13 +398,11 @@ test('footerFieldsOf carries the segment cache-hit rate once cache usage arrives
     usage: { inputTokens: 100, outputTokens: 50, cacheReadTokens: 0, cacheWriteTokens: 400 },
     message: { content: [{ type: 'text', text: 'cold start' }] },
   }, 1200, 3))
-  // Pure cache-write round: 0% so far — but the field is PRESENT (activity > 0).
   assert.equal(footerFieldsOf(state, 1300).cacheHitPercent, 0)
   foldBoundEvent(state, event('assistant/message', {
     usage: { inputTokens: 20, outputTokens: 30, cacheReadTokens: 380, cacheWriteTokens: 30 },
     message: { content: [{ type: 'text', text: 'warm' }] },
   }, 1400, 4))
-  // read 380 / (120 input + 380 read + 430 write) — output never in the denominator.
   assert.equal(footerFieldsOf(state, 1500).cacheHitPercent, 380 / 930 * 100)
 })
 
@@ -425,44 +411,23 @@ test('shortModelName strips the provider path', () => {
   assert.equal(shortModelName('org/nested/deepseek-v4'), 'deepseek-v4')
 })
 
-test('the turn card closes with a stats footer line behind a divider (no Round repeat)', () => {
-  const state = initialRunState()
-  foldBoundEvent(state, event('turn/start', { turn: 1 }, 1000, 1))
-  foldBoundEvent(state, event('request/header', { header: { config: { provider: 'p', model: 'm', reasoningEffort: 'high' } } }, 1100, 2))
-  foldBoundEvent(state, event('request/context', { contextWindow: 1000 }, 1200, 3))
-  foldBoundEvent(state, event('assistant/message', {
-    usage: { inputTokens: 400, outputTokens: 100 },
-    message: { content: [{ type: 'text', text: 'x' }] },
-  }, 1300, 4))
-  const { card, hash } = buildStatusCard(state, { sessionLabel: 'x', displayThink: false, now: 2000 })
-  // Schema V2 rejects `tag: note` (server 200861) — stats ride the markdown.
-  assert.equal(card.body.elements.length, 1)
-  assert.equal(card.body.elements[0].tag, 'markdown')
-  const body = card.body.elements[0].content
-  assert.ok(body.includes('\n---\n\n⏱ 1s · 🤖 m · 🧠 high · 📊 ctx 50%'))
-  // The round lives in the card header — the footer must not repeat it.
-  assert.ok(!body.includes('Round '))
-  // The hash covers the footer so beat patches follow it.
-  assert.ok(hash.includes('🧠 high'))
+test('no built card ever carries a note element (schema V2 rejects it)', () => {
+  const state = repliedState(1)
+  const turn = buildStatusCard(state, { sessionLabel: 'x', displayThink: false, now: 2000 }).card
+  const final = buildFinalCard(state, { sessionLabel: 'x', displayThink: false, now: 2000 })
+  for (const card of [turn, final, buildBodyCard('b')]) {
+    assert.equal(JSON.stringify(card).includes('"tag":"note"'), false)
+  }
 })
 
-test('the turn card footer carries the session preset from the context, omitted when unknown', () => {
+test('the footer carries the session preset from the context, omitted when unknown', () => {
   const state = initialRunState()
   foldBoundEvent(state, event('turn/start', { turn: 1 }, 1000, 1))
   foldBoundEvent(state, event('request/header', { header: { config: { provider: 'p', model: 'm' } } }, 1100, 2))
   const withPreset = buildStatusCard(state, { sessionLabel: 'x', displayThink: false, now: 2000, preset: 'standard' }).card
-  assert.match(withPreset.body.elements[0].content, /🧩 standard/)
+  assert.match(withPreset.body.elements.at(-1).content, /🧩 standard/)
   const without = buildStatusCard(state, { sessionLabel: 'x', displayThink: false, now: 2000 }).card
-  assert.doesNotMatch(without.body.elements[0].content, /🧩/)
-})
-
-test('no built card ever carries a note element (schema V2 rejects it)', () => {
-  const state = initialRunState()
-  foldBoundEvent(state, event('turn/start', { turn: 1 }, 1000, 1))
-  const turn = buildStatusCard(state, { sessionLabel: 'x', displayThink: false, now: 2000 }).card
-  for (const card of [turn, buildBodyCard('b')]) {
-    assert.equal(JSON.stringify(card).includes('"tag":"note"'), false)
-  }
+  assert.doesNotMatch(without.body.elements.at(-1).content, /🧩/)
 })
 
 // ------------------------------------------------------- /resume table card --
@@ -482,24 +447,15 @@ test('resume picker card renders table + text hint + interactive form', () => {
   assert.equal(card.body.elements.length, 3)
   const table = card.body.elements[0]
   assert.equal(table.tag, 'table')
-  // One page per delivered batch — buildResumeRows already capped the list.
   assert.equal(table.page_size, 2)
-  assert.deepEqual(
-    table.columns.map(c => c.display_name),
-    ['#', '会话', '时间'],
-  )
+  assert.deepEqual(table.columns.map(c => c.display_name), ['#', '会话', '时间'])
   assert.deepEqual(table.columns.map(c => [c.name, c.data_type]), [
-    ['index', 'number'],
-    ['session', 'text'],
-    ['time', 'text'],
+    ['index', 'number'], ['session', 'text'], ['time', 'text'],
   ])
-  // Rows render verbatim — no growth beyond the truncated input.
   assert.equal(table.rows.length, rows.length)
   assert.deepEqual(table.rows.map(r => r.index), [1, 2])
-  // lastTime wins over createdAt; missing lastTime degrades to createdAt.
   assert.match(table.rows[0].time, /^\d{2}-\d{2} \d{2}:\d{2}$/)
   assert.equal(typeof table.rows[1].time, 'string')
-  // Text fallback hint + interactive form (select + submit carrying the id).
   assert.equal(card.body.elements[1].tag, 'markdown')
   assert.match(card.body.elements[1].content, /\/resume N/)
   const form = card.body.elements[2]
@@ -517,14 +473,9 @@ test('parseResumeAction recognizes our submit via value; falls back to the name'
     operator: { open_id: 'ou_x' },
     action: { tag: 'button', name: `dsh_feishu_resume_submit_p1`, value, form_value: { session: '2' } },
   })
-  const parsed = parseResumeAction(payload({ action: 'dsh_feishu_resume', picker_id: 'p1' }))
-  assert.deepEqual(parsed, { pickerId: 'p1', index: 2 })
-  // Name fallback (value stripped by some SDK versions).
-  const byName = parseResumeAction(payload(undefined))
-  assert.deepEqual(byName, { pickerId: 'p1', index: 2 })
-  // Foreign actions and bad indexes are ignored.
+  assert.deepEqual(parseResumeAction(payload({ action: 'dsh_feishu_resume', picker_id: 'p1' })), { pickerId: 'p1', index: 2 })
+  assert.deepEqual(parseResumeAction(payload(undefined)), { pickerId: 'p1', index: 2 })
   assert.equal(parseResumeAction(payload({ action: 'other', picker_id: 'p1' })), undefined)
-  // Missing/invalid selection index → ignored (payload builder pins form_value, so build by hand).
   assert.equal(parseResumeAction({ action: { tag: 'button', name: 'dsh_feishu_resume_submit_p1', value: { action: 'dsh_feishu_resume', picker_id: 'p1' }, form_value: {} } }), undefined)
   assert.equal(parseResumeAction(null), undefined)
 })
@@ -533,64 +484,38 @@ test('session list cell appends the project dir unless the fallback already has 
   const rows = [
     resumeRow({ preview: 'fix the login bug', dir: 'dsh-feishu' }),
     resumeRow({ index: 2, preview: 'repo · ab12cd34', dir: 'repo' }),
-    // False-positive guard: the preview merely *contains* the dir but is not
-    // the fallback form, so the dir must still be appended.
     resumeRow({ index: 3, preview: 'fix repo bugs', dir: 'repo' }),
   ]
   const { body } = buildSessionListCard(rows, 0)
   assert.equal(body.elements[0].rows[0].session, 'fix the login bug · dsh-feishu')
-  // Fallback preview (`dir · short-id`) is not duplicated with a second dir.
   assert.equal(body.elements[0].rows[1].session, 'repo · ab12cd34')
   assert.equal(body.elements[0].rows[2].session, 'fix repo bugs · repo')
 })
 
 test('session list page_size clamps to the official [1, 10] range', () => {
   const many = Array.from({ length: 12 }, (_, i) => resumeRow({ index: i + 1 }))
-  const table = buildSessionListCard(many, 0).body.elements[0]
-  assert.equal(table.rows.length, 12)
-  assert.equal(table.page_size, 10) // official upper bound
-  const one = buildSessionListCard([resumeRow()], 0).body.elements[0]
-  assert.equal(one.page_size, 1)
+  assert.equal(buildSessionListCard(many, 0).body.elements[0].page_size, 10)
+  assert.equal(buildSessionListCard([resumeRow()], 0).body.elements[0].page_size, 1)
 })
 
 test('session list normalizes unsorted rows so # matches the /resume N position', () => {
-  // Input arrives already in positional order (buildResumeRows assigns
-  // indexes by position); the sort below is defensive normalization only.
-  const rows = [
-    resumeRow({ index: 1, preview: 'first' }),
-    resumeRow({ index: 2, preview: 'second' }),
-    resumeRow({ index: 3, preview: 'third' }),
-  ]
+  const rows = [resumeRow({ index: 1, preview: 'first' }), resumeRow({ index: 2, preview: 'second' }), resumeRow({ index: 3, preview: 'third' })]
   const { body } = buildSessionListCard(rows, 0)
   assert.deepEqual(body.elements[0].rows.map(r => r.session), ['first · repo', 'second · repo', 'third · repo'])
   assert.deepEqual(body.elements[0].rows.map(r => r.index), [1, 2, 3])
 })
 
 test('session list throws when indexes are not contiguous from 1 (caller bug)', () => {
-  const rows = [
-    resumeRow({ index: 1 }),
-    resumeRow({ index: 3 }),
-  ]
-  assert.throws(() => buildSessionListCard(rows, 0), /index contract broken/)
-})
-
-// Out-of-order but contiguous input would render numbers that pick the wrong
-// row via pickResumeRow's positional lookup — it must throw, not normalize.
-// This closes the blind spot of asserting only after sorting.
-test('session list throws on out-of-order input even when indexes are contiguous', () => {
-  const rows = [
-    resumeRow({ index: 2, preview: 'second' }),
-    resumeRow({ index: 1, preview: 'first' }),
-    resumeRow({ index: 3, preview: 'third' }),
-  ]
-  assert.throws(() => buildSessionListCard(rows, 0), /index contract broken/)
+  assert.throws(() => buildSessionListCard([resumeRow({ index: 1 }), resumeRow({ index: 3 })], 0), /index contract broken/)
+  assert.throws(() => buildSessionListCard([
+    resumeRow({ index: 2, preview: 'second' }), resumeRow({ index: 1, preview: 'first' }), resumeRow({ index: 3, preview: 'third' }),
+  ], 0), /index contract broken/)
 })
 
 test('empty session list degrades to a markdown notice without a table', () => {
   const card = buildSessionListCard([], 0)
   assert.equal(card.schema, '2.0')
   assert.equal(card.body.elements.length, 1)
-  assert.equal(card.body.elements[0].tag, 'markdown')
   assert.equal(card.body.elements[0].content, '没有可恢复的会话。')
 })
 
@@ -599,47 +524,29 @@ test('empty session list degrades to a markdown notice without a table', () => {
 test('markdown session list renders a GFM ordered list with preview and the hint tail line', () => {
   const rows = [
     resumeRow({ index: 1, dir: 'github', lastTime: 86_400_000, preview: 'fix the login bug' }),
-    // Inspect-failed fallback preview (`dir · short-id`) duplicates the head —
-    // it must be dropped, leaving no dangling separator.
     resumeRow({ index: 2, dir: 'tmp', createdAt: 3_600_000, sessionId: 'zz9876543210', preview: 'tmp · zz987654' }),
     resumeRow({ index: 3, dir: 'tmp', createdAt: 1_800_000, sessionId: 'yy7777777777', preview: '' }),
   ]
   const card = buildSessionListAsMarkdown(rows, 100_000_000)
   assert.equal(card.schema, '2.0')
   assert.deepEqual(card.config, { width_mode: 'fill' })
-  // Ships through the buildBodyCard channel: one markdown element.
   assert.equal(card.body.elements.length, 1)
   assert.equal(card.body.elements[0].tag, 'markdown')
   const lines = card.body.elements[0].content.split('\n')
-  // Ordered-list numbering matches rows[].index — /resume N picks by position.
-  // The line carries the same info as the table's session cell (preview · dir):
-  // dir sits in the bold head, the clipped preview follows the short id.
   assert.match(lines[0], /^1\. \*\*github · \d{2}-\d{2} \d{2}:\d{2}\*\* · abcdefgh · fix the login bug$/)
   assert.match(lines[1], /^2\. \*\*tmp · \d{2}-\d{2} \d{2}:\d{2}\*\* · zz987654$/)
   assert.match(lines[2], /^3\. \*\*tmp · \d{2}-\d{2} \d{2}:\d{2}\*\* · yy777777$/)
   assert.equal(lines.at(-1), '回复 /resume N 进入对应会话')
 })
 
-test('markdown session list clips long previews to keep phone lines readable', () => {
-  const rows = [resumeRow({ index: 1, preview: 'x'.repeat(100) })]
-  const lines = buildSessionListAsMarkdown(rows, 0).body.elements[0].content.split('\n')
-  assert.ok(lines[0].length < 100)
-  assert.match(lines[0], /· x+…$/)
-})
-
-test('markdown session list throws on non-contiguous indexes (caller bug)', () => {
-  const rows = [resumeRow({ index: 1 }), resumeRow({ index: 3 })]
-  assert.throws(() => buildSessionListAsMarkdown(rows, 0), /index contract broken/)
-})
-
-// Same blind-spot fix as the table card: contiguous but out-of-order input
-// must throw instead of silently renumbering against pickResumeRow's lookup.
-test('markdown session list throws on out-of-order input even when indexes are contiguous', () => {
-  const rows = [
-    resumeRow({ index: 2, sessionId: 'bbbb00000001' }),
-    resumeRow({ index: 1, sessionId: 'aaaa00000001' }),
-  ]
-  assert.throws(() => buildSessionListAsMarkdown(rows, 0), /index contract broken/)
+test('markdown session list clips long previews; throws on non-contiguous or out-of-order indexes', () => {
+  const clipped = buildSessionListAsMarkdown([resumeRow({ index: 1, preview: 'x'.repeat(100) })], 0).body.elements[0].content.split('\n')
+  assert.ok(clipped[0].length < 100)
+  assert.match(clipped[0], /· x+…$/)
+  assert.throws(() => buildSessionListAsMarkdown([resumeRow({ index: 1 }), resumeRow({ index: 3 })], 0), /index contract broken/)
+  assert.throws(() => buildSessionListAsMarkdown([
+    resumeRow({ index: 2, sessionId: 'bbbb00000001' }), resumeRow({ index: 1, sessionId: 'aaaa00000001' }),
+  ], 0), /index contract broken/)
 })
 
 test('empty markdown session list reuses the shared empty notice', () => {
@@ -648,25 +555,9 @@ test('empty markdown session list reuses the shared empty notice', () => {
   assert.equal(card.body.elements[0].content, '没有可恢复的会话。')
 })
 
+// --------------------------------------------------------- quick actions / push --
 
-test('the in-flight message streams into the activity list as a ✍️ tail', () => {
-  const state = initialRunState()
-  foldBoundEvent(state, event('turn/start', { turn: 1 }, 1000, 1))
-  foldBoundStreamChunk(state, { type: 'text-delta', text: 'the fix is in\nwriting tests now' }, 1100)
-  const mdText = buildStatusCard(state, { sessionLabel: 'x', displayThink: false, now: 2000 }).card.body.elements[0].content
-  assert.match(mdText, /- ✍️ _writing tests now_/)
-  // Landing the message replaces the streaming tail with the settled 💬 line.
-  foldBoundEvent(state, event('assistant/message', { message: { content: [{ type: 'text', text: 'the fix is in' }] } }, 1200, 3))
-  const mdDone = buildStatusCard(state, { sessionLabel: 'x', displayThink: false, now: 2000 }).card.body.elements[0].content
-  assert.doesNotMatch(mdDone, /✍️/)
-  assert.match(mdDone, /- 💬 _the fix is in_/)
-})
-
-// ------------------------------------------------------- quick actions --
-
-import { parseRoundCardAction, buildPushCard } from '../lib/card.js'
-
-test('running cards carry the stop button; ended cards the continue button', () => {
+test('running cards carry the stop button; frozen/read-only views carry none', () => {
   const state = initialRunState()
   foldBoundEvent(state, event('turn/start', { turn: 1 }, 1000, 1))
   const live = buildStatusCard(state, { sessionLabel: 'x', displayThink: false, now: 1100, actions: { stop: true } }).card
@@ -675,39 +566,25 @@ test('running cards carry the stop button; ended cards the continue button', () 
   assert.equal(stopButton.value.action, 'dsh_feishu_round')
   assert.equal(stopButton.value.op, 'stop')
   assert.equal(stopButton.name, 'dsh_feishu_round_stop')
-
-  foldBoundEvent(state, event('turn/end', { reason: { kind: 'completed' } }, 2000, 2))
-  const ended = buildStatusCard(state, { sessionLabel: 'x', displayThink: false, now: 2100, actions: { continue: true } }).card
-  const continueButton = ended.body.elements.at(-1)
-  assert.equal(continueButton.value.op, 'continue')
-
-  // No actions context → no buttons (read-only views keep the card inert).
-  const plain = buildStatusCard(state, { sessionLabel: 'x', displayThink: false, now: 2100 }).card
-  assert.equal(plain.body.elements.length, 1)
+  const plain = buildStatusCard(state, { sessionLabel: 'x', displayThink: false, now: 1100 }).card
+  assert.ok(!plain.body.elements.some(el => el.tag === 'button'))
 })
 
 test('round action parser accepts value, name fallback, and rejects foreign payloads', () => {
   const cardAction = op => ({ action: { value: { action: 'dsh_feishu_round', op }, name: `dsh_feishu_round_${op}` } })
   assert.equal(parseRoundCardAction(cardAction('stop')), 'stop')
   assert.equal(parseRoundCardAction(cardAction('continue')), 'continue')
-  // Name fallback when an SDK strips the value.
   assert.equal(parseRoundCardAction({ action: { name: 'dsh_feishu_round_stop' } }), 'stop')
-  // Foreign markers never fall through to the name ladder.
   assert.equal(parseRoundCardAction({ action: { value: { action: 'dsh_feishu_ask_submit' }, name: 'dsh_feishu_round_stop' } }), undefined)
   assert.equal(parseRoundCardAction({ action: { value: { action: 'dsh_feishu_round', op: 'reset' } } }), undefined)
   assert.equal(parseRoundCardAction({}), undefined)
   assert.equal(parseRoundCardAction(null), undefined)
 })
 
-// -------------------------------------------------------- background push --
-
 test('push cards show cause + end state, session label and the last output line', () => {
   const card = buildPushCard({
-    cause: '⏰ 定时任务',
-    reason: 'completed',
-    sessionLabel: 'ab12cd34',
-    lastAssistant: ' nightly backup finished, 12 files archived',
-    durationMs: 65_000,
+    cause: '⏰ 定时任务', reason: 'completed', sessionLabel: 'ab12cd34',
+    lastAssistant: ' nightly backup finished, 12 files archived', durationMs: 65_000,
   })
   assert.equal(card.header.title.content, '⏰ 定时任务 · ✅ 完成')
   assert.equal(card.header.template, 'blue')
@@ -719,11 +596,8 @@ test('push cards show cause + end state, session label and the last output line'
 
 test('push cards render errors red and omit an absent duration/assistant line', () => {
   const card = buildPushCard({
-    cause: '🖥️ 桌面回合完成',
-    reason: 'error',
-    sessionLabel: 'ef901234',
-    lastAssistant: undefined,
-    durationMs: undefined,
+    cause: '🖥️ 桌面回合完成', reason: 'error', sessionLabel: 'ef901234',
+    lastAssistant: undefined, durationMs: undefined,
   })
   assert.equal(card.header.template, 'red')
   const body = card.body.elements[0].content
@@ -731,74 +605,30 @@ test('push cards render errors red and omit an absent duration/assistant line', 
   assert.doesNotMatch(body, /^> /m)
 })
 
-test('stopping phase renders "⛔ 停止中" in the header and wins over live phases', () => {
+test('stopping phase renders "⛔ 停止中" in the status line and wins over live phases', () => {
   const state = initialRunState()
   foldBoundEvent(state, event('turn/start', { turn: 1 }, 1000, 1))
   foldBoundStreamChunk(state, { type: 'text-delta', text: 'hi' }, 1100)
-  assert.match(turnHeaderTitle(state, 2000), /processing/)
   foldTurnStopping(state)
   assert.equal(turnPhase(state).kind, 'stopping')
-  assert.match(turnHeaderTitle(state, 2000), /⛔ 停止中/)
-  // The end-state card's header is governed by the turn reason, not stopping.
+  assert.match(md(buildStatusCard(state, { sessionLabel: 'x', displayThink: false, now: 2000 }).card), /⛔ 停止中/)
   foldBoundEvent(state, event('turn/end', { turn: 1, reason: { kind: 'aborted' } }, 2500, 2))
   assert.match(turnHeaderTitle(state, 2600), /已停止/)
 })
 
-test('request-error adds a warning line to the activity section', () => {
+test('request-error adds a warning line to the activity section, cleared by a landing message', () => {
   const state = initialRunState()
   foldBoundEvent(state, event('turn/start', { turn: 1 }, 1000, 1))
   foldRequestError(state, 'provider timeout after 30s')
-  const { card } = buildStatusCard(state, {
-    sessionLabel: 'demo',
-    displayThink: false,
-    now: 1500,
-    actions: { stop: true },
-  })
-  const body = card.body.elements[0].content
-  assert.match(body, /⚠️ 请求失败：provider timeout after 30s/)
-  // Landing a message clears the line.
+  assert.match(md(buildStatusCard(state, { sessionLabel: 'demo', displayThink: false, now: 1500 }).card), /⚠️ 请求失败：provider timeout after 30s/)
   foldBoundEvent(state, event('assistant/message', { message: { content: [{ type: 'text', text: 'ok' }] } }, 1600, 2))
-  const settled = buildStatusCard(state, {
-    sessionLabel: 'demo',
-    displayThink: false,
-    now: 1700,
-    settledRoundMs: 100,
-  })
-  assert.doesNotMatch(settled.card.body.elements[0].content, /请求失败/)
+  assert.doesNotMatch(md(buildStatusCard(state, { sessionLabel: 'demo', displayThink: false, now: 1700 }).card), /请求失败/)
 })
 
-test('buildFooter renders ttft and output tokens only when present', () => {
-  assert.equal(buildFooter({ firstTokenMs: 250 }), '⚡ ttft 250ms')
-  assert.equal(buildFooter({ outputTokens: 850 }), '📤 850 tok')
-  assert.equal(buildFooter({ firstTokenMs: 1200, outputTokens: 2500 }), '⚡ ttft 1s · 📤 2.5k tok')
-  // Zero/absent output tokens never render a meaningless zero.
-  assert.equal(buildFooter({ outputTokens: 0 }), '')
-})
-
-test('settled round card shows ttft and output tokens in the footer', () => {
+test('child output lines never replace the operator prompt in the header', () => {
   const state = initialRunState()
   foldBoundEvent(state, event('turn/start', { turn: 1 }, 1000, 1))
-  foldBoundEvent(state, event('assistant/message', {
-    message: { content: [{ type: 'text', text: 'hi' }] },
-    stream: [{ type: 'text-chunks', time0: 1100, index: 0, dt: [], texts: ['hi'] }],
-    usage: { inputTokens: 10, outputTokens: 5, cacheReadTokens: 0, cacheWriteTokens: 0 },
-  }, 1500, 2))
-  const { card } = buildStatusCard(state, {
-    sessionLabel: 'demo',
-    displayThink: false,
-    now: 1600,
-    settledRoundMs: 500,
-  })
-  const body = card.body.elements[0].content
-  assert.match(body, /⚡ ttft 100ms/)
-  assert.match(body, /📤 5 tok/)
-  // The live card (no settledRoundMs) keeps the footer free of round stats.
-  foldBoundEvent(state, event('turn/start', { turn: 2 }, 2000, 3))
-  const live = buildStatusCard(state, {
-    sessionLabel: 'demo',
-    displayThink: false,
-    now: 2100,
-    actions: { stop: true },
-  })
-  assert.doesNotMatch(live.card.body.elements[0].content, /ttft|📤/)
+  foldBoundEvent(state, event('user/message', { source: { kind: 'user' }, content: [{ type: 'text', text: 'my question' }] }, 1010, 2))
+  foldChildEvent(state, 'c1', event('assistant/message', { message: { content: [{ type: 'text', text: 'child answer' }] } }, 1200, 3))
+  assert.equal(buildStatusCard(state, { sessionLabel: 'x', displayThink: false, now: 1300 }).card.header.title.content, 'my question')
 })

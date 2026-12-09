@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { FeishuBot, shouldEmbedRoundText } from '../lib/bot.js'
+import { FeishuBot } from '../lib/bot.js'
 import {
   buildModelPickCard,
   buildModelProviderCard,
@@ -36,75 +36,61 @@ function roundBot(lark, binder = { getSessionId: () => 's1', isReadOnlyView: () 
   })
 }
 
-test('a settled round embeds its short body into the settle card and opens the next round card', async () => {
+test('a settled round patches the SAME accumulating card — no new card, no body message', async () => {
   const patches = []
   const sends = []
-  let messageId = 0
   const bot = roundBot({
-    async sendCard(_chatId, card) { messageId += 1; sends.push({ id: `m${messageId}`, card }); return `m${messageId}` },
+    async sendCard(_chatId, card) { sends.push(card); return `m${sends.length}` },
     async patchCard(id, card) { patches.push({ id, card }); return true },
   })
   bot.runState.running = true
   bot.runState.rounds = 1
   bot.runState.roundStartedAt = 1000
-  bot.runState.turnStartedAt = 1000 // footer needs it to render the `---` divider
-  bot.runState.lastRoundDurationMs = 4000
-  bot.runState.lastRoundText = 'round one answer' // ≤ bodySegmentChars (100)
+  bot.runState.userPrompt = 'fix the login bug'
+  bot.runState.lastRoundText = 'round one answer'
   bot.runState.lastAssistantLine = 'round one answer'
+  bot.runState.roundReplies = [{ round: 1, text: 'round one answer', durationMs: 4000 }]
   bot.cardMessageId = 'm0'
 
   await bot.settleRound()
 
-  // 1) the round card settles in place with the 💬 header and the embedded
-  //    reply section (before the `---` stats footer), no clipped preview…
+  // One patch to the SAME message: the reply lives in a folded round panel.
   assert.equal(patches.length, 1)
   assert.equal(patches[0].id, 'm0')
-  assert.equal(patches[0].card.header.title.content, 'Round 1 · 💬 回复 · 4s')
-  const content = patches[0].card.body.elements[0].content
-  assert.ok(content.includes('##### 💬 Round 回复\nround one answer'))
-  assert.ok(content.indexOf('##### 💬 Round 回复') < content.indexOf('---'))
-  assert.ok(!content.includes('- 💬 _'))
-  // 2) no separate body message — the reply lives in the card now…
-  // 3) …then the next round's card opens (fresh, running).
-  assert.equal(sends.length, 1)
-  assert.match(sends[0].card.header.title.content, /^Round 2 · /)
-  assert.equal(bot.cardMessageId, 'm1') // the only send = the next round's card
-  // The per-round story reset for the new card.
+  assert.equal(patches[0].card.header.title.content, 'fix the login bug')
+  const panel = patches[0].card.body.elements.find(e => e.tag === 'collapsible_panel' && e.header.title.content.includes('round one answer'))
+  assert.ok(panel !== undefined, 'the settled round renders as a collapsed panel')
+  assert.equal(panel.expanded, false)
+  assert.ok(panel.elements[0].content.includes('round one answer'))
+  // No standalone card was sent for the round.
+  assert.equal(sends.length, 0)
+  assert.equal(bot.cardMessageId, 'm0')
+  // The per-round story reset for the next round (the panel survives).
   assert.deepEqual(bot.runState.toolHistory, [])
   assert.equal(bot.runState.lastRoundText, '')
+  assert.equal(bot.runState.roundReplies.length, 1)
 })
 
-test('an oversized round body skips the embed and ships as its own body card', async () => {
-  const patches = []
+test('a settle with no live card sends the rebuilt accumulating card once', async () => {
   const sends = []
   const bot = roundBot({
     async sendCard(_chatId, card) { sends.push(card); return `m${sends.length}` },
-    async patchCard(id, card) { patches.push({ id, card }); return true },
+    async patchCard() { return true },
   })
-  const longText = 'x'.repeat(120) // > bodySegmentChars (100)
   bot.runState.running = true
   bot.runState.rounds = 1
-  bot.runState.lastRoundDurationMs = 4000
-  bot.runState.lastRoundText = longText
-  bot.runState.lastAssistantLine = 'clipped…'
-  bot.cardMessageId = 'm0'
+  bot.runState.userPrompt = 'do the thing'
+  bot.runState.lastRoundText = 'round one answer'
+  bot.runState.roundReplies = [{ round: 1, text: 'round one answer', durationMs: 4000 }]
 
   await bot.settleRound()
 
-  // Settle card stays compact: no reply section, the preview line survives.
-  assert.equal(patches.length, 1)
-  const content = patches[0].card.body.elements[0].content
-  assert.ok(!content.includes('##### 💬 Round 回复'))
-  assert.match(content, /- 💬 _clipped…_/)
-  // The body ships verbatim in its own segmented cards, then the next round opens.
-  assert.equal(sends.length, 3)
-  assert.equal(sends[0].header, undefined) // body cards — no banner
-  assert.equal(sends[0].body.elements[0].content, 'x'.repeat(100))
-  assert.equal(sends[1].body.elements[0].content, 'x'.repeat(20))
-  assert.match(sends[2].header.title.content, /^Round 2 · /)
+  assert.equal(sends.length, 1)
+  assert.equal(sends[0].header.title.content, 'do the thing')
+  assert.equal(bot.cardMessageId, 'm1')
 })
 
-test('a patch-failed settle falls back to sending the same built card (embed rides along)', async () => {
+test('a patch-failed settle falls back to sending the same built card', async () => {
   const sends = []
   const bot = roundBot({
     async sendCard(_chatId, card) { sends.push(card); return `m${sends.length}` },
@@ -112,53 +98,49 @@ test('a patch-failed settle falls back to sending the same built card (embed rid
   })
   bot.runState.running = true
   bot.runState.rounds = 1
-  bot.runState.lastRoundDurationMs = 4000
-  bot.runState.lastRoundText = 'embedded answer'
+  bot.runState.userPrompt = 'do the thing'
+  bot.runState.lastRoundText = 'round one answer'
+  bot.runState.roundReplies = [{ round: 1, text: 'round one answer', durationMs: 4000 }]
   bot.cardMessageId = 'm0'
 
   await bot.settleRound()
 
-  // First send = the fallback settle card (embedded), second = next round.
-  assert.equal(sends.length, 2)
-  assert.ok(sends[0].body.elements[0].content.includes('##### 💬 Round 回复\nembedded answer'))
-  assert.match(sends[1].header.title.content, /^Round 2 · /)
+  // The fallback send is the full accumulating card (panels ride along)…
+  assert.equal(sends.length, 1)
+  assert.equal(sends[0].header.title.content, 'do the thing')
+  const panel = sends[0].body.elements.find(e => e.tag === 'collapsible_panel' && e.header.title.content.includes('round one answer'))
+  assert.ok(panel !== undefined)
+  assert.equal(bot.cardMessageId, 'm1')
 })
 
-test('a settle card lost in flight (patch + fallback send both fail) re-delivers the embedded body', async () => {
+test('a settle lost in flight (patch + fallback send both fail) degrades the reply to segmented body cards', async () => {
   const sends = []
   const bot = roundBot({
     async sendCard(_chatId, card) { sends.push(card); return undefined }, // every send fails
     async patchCard() { return false },
   })
+  const longText = 'x'.repeat(120) // > bodySegmentChars (100) → 2 segments
   bot.runState.running = true
   bot.runState.rounds = 1
-  bot.runState.lastRoundDurationMs = 4000
-  bot.runState.lastRoundText = 'embedded answer'
+  bot.runState.lastRoundText = longText
   bot.cardMessageId = 'm0'
 
   await bot.settleRound()
 
-  // sends[0] = the lost fallback settle card, sends[1] = the full body
-  // re-delivered verbatim as a body card, sends[2] = the next round's card.
+  // sends[0] = the lost rebuilt card, sends[1..2] = the verbatim segments.
   assert.equal(sends.length, 3)
-  assert.ok(sends[0].header.title.content.includes('Round 1 · 💬 回复'))
+  assert.equal(sends[0].header.title.content, '（无用户提问）')
   assert.equal(sends[1].header, undefined) // body card — no banner
-  assert.equal(sends[1].body.elements[0].content, 'embedded answer')
-  assert.match(sends[2].header.title.content, /^Round 2 · /)
+  assert.equal(sends[1].body.elements[0].content, 'x'.repeat(100))
+  assert.equal(sends[2].body.elements[0].content, 'x'.repeat(20))
 })
 
-test('shouldEmbedRoundText: non-empty bodies within one segment embed; empty or oversized do not', () => {
-  assert.equal(shouldEmbedRoundText('hi', 100), true)
-  assert.equal(shouldEmbedRoundText('x'.repeat(100), 100), true) // exactly one segment
-  assert.equal(shouldEmbedRoundText('', 100), false)
-  assert.equal(shouldEmbedRoundText('x'.repeat(101), 100), false)
-})
-
-test('a round with no text settles its card without a body send', async () => {
+test('a round with no text settles its card in place without any body send', async () => {
+  const patches = []
   const sends = []
   const bot = roundBot({
     async sendCard(_chatId, card) { sends.push(card); return `m${sends.length}` },
-    async patchCard() { return true },
+    async patchCard(id, card) { patches.push({ id, card }); return true },
   })
   bot.runState.running = true
   bot.runState.rounds = 2
@@ -166,12 +148,13 @@ test('a round with no text settles its card without a body send', async () => {
   bot.runState.lastRoundText = '' // pure tool-call round
   bot.cardMessageId = 'm9' // the round's card is live — settle patches it
   await bot.settleRound()
-  // Only the next round's card was sent — no body for an empty message.
-  assert.equal(sends.length, 1)
-  assert.match(sends[0].header.title.content, /^Round 3 · /)
+  // Only the in-place patch — no body for an empty message.
+  assert.equal(sends.length, 0)
+  assert.equal(patches.length, 1)
+  assert.equal(patches[0].id, 'm9')
 })
 
-test('turn/end finalizes the current card and never resends round bodies', async () => {
+test('turn/end freezes the process card grey, then sends the final answer card', async () => {
   const patches = []
   const sends = []
   const bot = roundBot({
@@ -183,15 +166,48 @@ test('turn/end finalizes the current card and never resends round bodies', async
   bot.runState.turnEndedAt = 4000
   bot.runState.turnEndReason = 'completed'
   bot.runState.rounds = 3
-  // A last round text is present at turn/end — it must NOT embed: the end
-  // card stays compact (its round already settled/embedded separately).
+  bot.runState.userPrompt = 'do a thing'
   bot.runState.lastRoundText = 'the final answer'
   bot.cardMessageId = 'm9'
   await bot.finalizeTurn()
+  // 1) The process card froze grey in place — no stop button on a frozen card.
   assert.equal(patches.length, 1)
-  assert.equal(patches[0].card.header.title.content, 'Round 3 · ✅ 完成 · 3s')
-  assert.ok(!patches[0].card.body.elements[0].content.includes('💬 Round 回复'))
-  assert.equal(sends.length, 0) // bodies already went out per round
+  assert.equal(patches[0].id, 'm9')
+  assert.equal(patches[0].card.header.template, 'grey')
+  assert.equal(patches[0].card.header.title.content, '✅ 完成')
+  assert.equal(patches[0].card.body.elements.some(e => e.tag === 'button'), false)
+  // 2) The final card is a SEPARATE card with the verbatim reply.
+  assert.equal(sends.length, 1)
+  assert.equal(sends[0].header.template, 'green')
+  assert.equal(sends[0].header.title.content, '✅ 完成')
+  const finalContent = sends[0].body.elements[0].content
+  assert.ok(finalContent.includes('the final answer'))
+  assert.ok(finalContent.includes('Round 3'))
+  // 3) The live-card slot closed.
+  assert.equal(bot.cardMessageId, undefined)
+})
+
+test('a lost final card (patch + sends fail) degrades the reply verbatim', async () => {
+  const sends = []
+  const bot = roundBot({
+    async sendCard(_chatId, card) { sends.push(card); return undefined }, // every send fails
+    async patchCard() { return false },
+  })
+  bot.runState.running = false
+  bot.runState.turnStartedAt = 1000
+  bot.runState.turnEndedAt = 4000
+  bot.runState.turnEndReason = 'completed'
+  bot.runState.rounds = 1
+  bot.runState.lastRoundText = 'y'.repeat(120) // > bodySegmentChars (100) → 2 segments
+  bot.cardMessageId = 'm9'
+  await bot.finalizeTurn()
+  // sends[0] = lost frozen card, sends[1] = lost final card, sends[2..3] = segments.
+  assert.equal(sends.length, 4)
+  assert.equal(sends[0].header.title.content, '✅ 完成')
+  assert.equal(sends[1].header.title.content, '✅ 完成')
+  assert.equal(sends[2].header, undefined)
+  assert.equal(sends[2].body.elements[0].content, 'y'.repeat(100))
+  assert.equal(sends[3].body.elements[0].content, 'y'.repeat(20))
   assert.equal(bot.cardMessageId, undefined)
 })
 
@@ -1706,52 +1722,55 @@ test('/stop confirm from a non-operator is a silent no-op', async () => {
 
 // ------------------------------------------- roundButtons gating --
 
-test('roundButtons off (default) strips both quick actions; on keeps them', async () => {
+test('roundButtons off (default) strips the live stop action; on keeps it; frozen cards never carry buttons', async () => {
   const mkSends = () => {
     const sends = []
     return { sends, lark: { async sendCard(_c, card) { sends.push(card); return `m${sends.length}` }, async patchCard() { return true } } }
   }
-  // off (default): neither the live card's stop button nor the ended card's
-  // continue button renders.
-  const off = mkSends()
-  const offBot = new FeishuBot({
+  const mkBot = (lark, roundButtons) => new FeishuBot({
     ctx: { logger: { info() {}, warn() {}, error() {} }, get: () => undefined },
-    config: { statusIntervalMs: 30000, bodySegmentChars: 3500 },
-    lark: off.lark,
+    config: { statusIntervalMs: 30000, bodySegmentChars: 3500, ...(roundButtons ? { roundButtons } : {}) },
+    lark,
     binder: { getSessionId: () => 's1', isReadOnlyView: () => false },
     store: { ready: async () => {}, get: () => ({ lastChatId: 'oc_test', displayThink: false }), async update() {} },
     allowlist: new Set(),
     now: () => 1000,
   })
-  offBot.runState.running = false
-  offBot.runState.turnStartedAt = 100
-  offBot.runState.turnEndedAt = 400
-  offBot.runState.turnEndReason = 'completed'
-  offBot.runState.rounds = 1
-  await offBot.finalizeTurn()
-  const offButtons = off.sends.at(-1).body.elements.filter(e => e.tag === 'button')
-  assert.equal(offButtons.length, 0)
+  const running = bot => {
+    bot.runState.running = true
+    bot.runState.turnStartedAt = 100
+    bot.runState.roundStartedAt = 100
+    bot.runState.rounds = 0
+    bot.runState.userPrompt = 'hi'
+  }
 
-  // on: the ended card carries the continue button.
+  // off (default): the live card carries no stop button.
+  const off = mkSends()
+  const offBot = mkBot(off.lark)
+  running(offBot)
+  await offBot.openCard()
+  assert.equal(off.sends.at(-1).body.elements.filter(e => e.tag === 'button').length, 0)
+
+  // on: the live card carries the stop gesture.
   const on = mkSends()
-  const onBot = new FeishuBot({
-    ctx: { logger: { info() {}, warn() {}, error() {} }, get: () => undefined },
-    config: { statusIntervalMs: 30000, bodySegmentChars: 3500, roundButtons: 'on' },
-    lark: on.lark,
-    binder: { getSessionId: () => 's1', isReadOnlyView: () => false },
-    store: { ready: async () => {}, get: () => ({ lastChatId: 'oc_test', displayThink: false }), async update() {} },
-    allowlist: new Set(),
-    now: () => 1000,
-  })
-  onBot.runState.running = false
-  onBot.runState.turnStartedAt = 100
-  onBot.runState.turnEndedAt = 400
-  onBot.runState.turnEndReason = 'completed'
-  onBot.runState.rounds = 1
-  await onBot.finalizeTurn()
+  const onBot = mkBot(on.lark, 'on')
+  running(onBot)
+  await onBot.openCard()
   const onButtons = on.sends.at(-1).body.elements.filter(e => e.tag === 'button')
   assert.equal(onButtons.length, 1)
-  assert.equal(onButtons[0].value.op, 'continue')
+  assert.equal(onButtons[0].value.op, 'stop')
+
+  // A frozen (turn-ended) card never carries buttons, even with roundButtons on.
+  const frozen = mkSends()
+  const frozenBot = mkBot(frozen.lark, 'on')
+  frozenBot.runState.running = false
+  frozenBot.runState.turnStartedAt = 100
+  frozenBot.runState.turnEndedAt = 400
+  frozenBot.runState.turnEndReason = 'completed'
+  frozenBot.runState.rounds = 1
+  frozenBot.runState.userPrompt = 'hi'
+  await frozenBot.finalizeTurn()
+  assert.equal(frozen.sends.every(card => card.body.elements.every(e => e.tag !== 'button')), true)
 })
 
 // ------------------------------------------------ stored binding re-attach --

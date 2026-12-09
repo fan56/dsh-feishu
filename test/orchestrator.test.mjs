@@ -31,9 +31,15 @@ function roleRecord(role, overrides = {}) {
   return { role, reason: 'activate', plan: null, reviewRound: 0, notes: null, prev: null, selection: null, ...overrides }
 }
 
-/** Markdown content of the turn card (first body element). */
+/** All markdown text on a card — status line, activity, and folded panels. */
 function md(card) {
-  return card.body.elements[0].content
+  return card.body.elements.flatMap(element => {
+    if (element.tag === 'markdown') return [element.content]
+    if (element.tag === 'collapsible_panel') {
+      return element.elements.filter(child => child.tag === 'markdown').map(child => child.content)
+    }
+    return []
+  }).join('\n')
 }
 
 // ------------------------------------------------------------------- fold --
@@ -238,7 +244,13 @@ test('status card: executor plan todos render as the Todo section; byte-identica
   foldBoundEvent(state, event('turn/start', { turn: 1 }, 1000, 1))
   foldBoundEvent(state, event(ROLE_RECORD, roleRecord('executor', { reason: 'handoff', plan: '# P\n## Steps\n1. alpha\n2. beta' }), 1100, 2))
   const card = buildStatusCard(state, { sessionLabel: 'x', displayThink: false, now: 1200 }).card
-  assert.match(md(card), /##### 📋 Todo · ☑ 0\/2/)
-  assert.match(md(card), /- \[ \] alpha/)
-  assert.match(md(card), /- \[ \] beta/)
+  // Todo now lives in a collapsed panel: its progress header is the panel
+  // title, the task items are the panel's markdown element.
+  const todoPanel = card.body.elements.find(el =>
+    el.tag === 'collapsible_panel' && String(el.header?.title?.content ?? '').includes('📋 Todo'))
+  assert.ok(todoPanel !== undefined, 'a collapsed Todo panel rendered')
+  assert.equal(todoPanel.expanded, false)
+  assert.match(todoPanel.header.title.content, /📋 Todo · ☑ 0\/2/)
+  assert.match(todoPanel.elements[0].content, /- \[ \] alpha/)
+  assert.match(todoPanel.elements[0].content, /- \[ \] beta/)
 })

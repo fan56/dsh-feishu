@@ -66,6 +66,34 @@ test('a full turn folds into counters, body and final reason', () => {
   assert.equal(state.thinkingSince, undefined)
 })
 
+test('latest user prompt and every non-empty round reply survive across rounds', () => {
+  const state = initialRunState()
+  foldBoundEvent(state, event('turn/start', { turn: 1 }, 1000, 1))
+  foldBoundEvent(state, event('user/message', { source: { kind: 'user' }, content: [{ type: 'text', text: 'original question' }] }, 1010, 2))
+  // Non-human sources never replace the header prompt.
+  foldBoundEvent(state, event('user/message', { source: { kind: 'goal' }, content: [{ type: 'text', text: 'goal injected' }] }, 1020, 3))
+  foldBoundEvent(state, event('user/message', { source: { kind: 'tool' }, content: [{ type: 'text', text: 'tool result injected' }] }, 1030, 4))
+  foldBoundEvent(state, event('assistant/message', { message: { content: [{ type: 'text', text: 'first reply' }] } }, 1500, 5))
+  // A mid-turn steer becomes the NEW header prompt; the first reply stays.
+  foldBoundEvent(state, event('user/message', { source: { kind: 'steering' }, content: [{ type: 'text', text: 'course corrected' }] }, 1600, 6))
+  beginRound(state)
+  assert.equal(state.userPrompt, 'course corrected')
+  assert.equal(state.roundReplies.length, 1)
+  assert.deepEqual(state.roundReplies[0], { round: 1, text: 'first reply', durationMs: 500 })
+  // Empty-text (pure tool) rounds are skipped; the counter still advances.
+  foldBoundEvent(state, event('assistant/message', { message: { content: [] } }, 1800, 7))
+  foldBoundEvent(state, event('assistant/message', { message: { content: [{ type: 'text', text: 'second reply' }] } }, 2100, 8))
+  foldBoundEvent(state, event('turn/end', { turn: 1, reason: { kind: 'completed' } }, 2200, 9))
+  assert.equal(state.rounds, 3)
+  assert.deepEqual(state.roundReplies.map(r => r.round), [1, 3])
+  assert.deepEqual(state.roundReplies.map(r => r.text), ['first reply', 'second reply'])
+  assert.deepEqual(state.roundReplies.map(r => r.durationMs), [500, 300])
+  // The NEXT turn clears both fields.
+  foldBoundEvent(state, event('turn/start', { turn: 2 }, 3000, 10))
+  assert.equal(state.userPrompt, undefined)
+  assert.deepEqual(state.roundReplies, [])
+})
+
 test('turn/start resets every per-turn field', () => {
   const state = initialRunState()
   foldBoundEvent(state, event('turn/start', { turn: 1 }, 1000, 1))
