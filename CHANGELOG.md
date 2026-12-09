@@ -3,7 +3,7 @@
 All notable changes to dsh-feishu are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased]
+## [0.21.0] - 2026-12-09
 
 ### Changed
 - **One accumulating process card per turn, plus a separate final-answer card.** The old one-card-per-round layout is replaced outright (no compatibility switch): a single card opens at turn/start and is patched in place on each 5s beat and on every round settlement; each non-empty assistant reply is a default-collapsed panel in settlement order (oldest first, 4000 chars per panel / 18000 total), with subagent and Todo panels folded at the bottom. The header now carries the latest user prompt (first line) over `<id8> · <profile>`; the orchestrator role badge moved to the status line. At turn/end the process card freezes grey and a new card carries the final reply verbatim plus one meta line. No per-round reply messages on the happy path — if a card send fails, the reply is re-sent as segmented body cards instead of vanishing.
