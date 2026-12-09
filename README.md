@@ -286,8 +286,8 @@ Three granularities, from one card to everything:
 
 While the bound session runs the dsh-orchestrator loop, cards and status follow the loop's role:
 
-- **Role badges**: the round-card title trails the current role — `· 🧠 Planner` (planning), `· 🔧 Executor` (executing), `· 🔁 Review N/10` (the Nth review round); sessions not running the loop render exactly as before
-- **Plan todos rendered first**: in the Executor phase the card's todo section prefers the checklist parsed from the planner's plan (the numbered list under the plan's `## Steps` / `## 执行步骤` heading); once the executor's live todo/write snapshot arrives it wins (ticks visible in real time); with no parseable plan steps the plain todo view renders as before
+- **Role badges**: the process card's status line trails the current role — `· 🧠 Planner` (planning), `· 🔧 Executor` (executing), `· 🔁 Review N/10` (the Nth review round); sessions not running the loop render no badge
+- **Plan todos rendered first**: in the Executor phase the card's folded Todo panel prefers the checklist parsed from the planner's plan (the numbered list under the plan's `## Steps` / `## 执行步骤` heading); once the executor's live todo/write snapshot arrives it wins (ticks visible in real time); with no parseable plan steps the plain todo view renders as before
 - **/status role line**: a line like `🧠 orchestrator：Planner（handoff）` shows the current role and why it was entered; during a review it reads `复核 Round N/10`
 - **Mid-run takeover backfill**: `/resume` into a mid-loop session, or the automatic rebind after a dsh restart, backfills the role state from the session log (role, review round, plan steps) — cards and /status show the right role immediately, no need to wait for the next transition
 
