@@ -96,13 +96,16 @@ import {
   applyRouteBackfill,
   backfillFromChildLog,
   backfillRouteFromLog,
+  beginCard,
   beginRound,
+  CARD_MAX_ROUNDS,
   foldBoundEvent,
   foldBoundStreamChunk,
   foldChildEvent,
   foldChildStreamChunk,
   foldRequestError,
   foldTurnStopping,
+  finalReplyText,
   initialRunState,
   ORCHESTRATOR_MAX_REVIEW_ROUNDS,
   type RunState,
@@ -2095,6 +2098,34 @@ export class FeishuBot {
   }
 
   /**
+   * Rotate the accumulating card mid-turn: freeze the current card grey in
+   * place (its history stays readable on the phone) and forget it, so the
+   * next settle opens a fresh card whose rounds renumber from 1. Triggered by
+   * the per-card round cap and by a settled ask on the bound session. Runs on
+   * the serial card chain.
+   */
+  private async rotateCard(): Promise<void> {
+    const chatId = this.store.get().lastChatId
+    const messageId = this.cardMessageId
+    if (chatId !== undefined && messageId !== undefined) {
+      const frozen = buildStatusCard(this.runState, {
+        sessionLabel: this.sessionLabel(),
+        displayThink: this.store.get().displayThink,
+        now: this.now(),
+        preset: this.sessionPreset(),
+        profileName: this.profileName,
+        frozen: true,
+      })
+      // A failed freeze is tolerated: the old card keeps its last live
+      // content and is simply never patched again.
+      await this.lark.patchCard(messageId, frozen.card)
+    }
+    this.cardMessageId = undefined
+    this.cardHash = undefined
+    beginCard(this.runState)
+  }
+
+  /**
    * One assistant/message landed = one round settled (the fold already added
    * its reply panel to the accumulating card). Patch that SAME card in place;
    * no per-round card and no standalone reply message on the happy path. If
@@ -2138,6 +2169,12 @@ export class FeishuBot {
         await this.replyLong(roundText)
       }
     }
+    // Count this settlement against the live card; at the cap the card
+    // rotates (frozen grey, numbering restarts) and the next settle opens
+    // the fresh card. Counting runs even without a chat (the cap still
+    // bounds what a late-opened card accumulates).
+    this.runState.cardRounds += 1
+    if (this.runState.cardRounds >= CARD_MAX_ROUNDS) await this.rotateCard()
     beginRound(this.runState)
   }
 
@@ -2172,7 +2209,7 @@ export class FeishuBot {
       preset: this.sessionPreset(),
       profileName: this.profileName,
     })
-    const finalText = this.runState.lastRoundText
+    const finalText = finalReplyText(this.runState)
     const finalSent = await this.lark.sendCard(chatId, final)
     if (finalSent === undefined && finalText.trim() !== '') {
       // sendCard swallows API errors — a lost final card degrades to the
@@ -2669,6 +2706,7 @@ export class FeishuBot {
       request.signal?.addEventListener('abort', () => {
         if (!this.pendingAsks.delete(questionId)) return
         this.patchAskCard(entry, buildAskDismissedCard(entry.questions, 'cancelled', ''))
+        this.rotateOnAskSettle(entry)
         entry.reject(new UserQuestionError('ask_user_question was aborted before the user answered', 'ASK_ABORTED'))
       }, { once: true })
       void this.chain(async () => {
@@ -2701,7 +2739,17 @@ export class FeishuBot {
     if (entry.settled || !this.pendingAsks.delete(entry.questionId)) return
     entry.settled = true
     this.patchAskCard(entry, buildAskDismissedCard(entry.questions, 'elsewhere', by))
+    this.rotateOnAskSettle(entry)
     entry.reject(new UserQuestionError(`answered on ${by} before the phone submitted`, 'ANSWERED_ELSEWHERE'))
+  }
+
+  /** A settled ask on the bound session rotates the live card: the operator
+   * just answered, and the answer's continuation reads better on a fresh card. */
+  private rotateOnAskSettle(entry: PendingAsk): void {
+    const bound = this.binder.getSessionId()
+    if (entry.sessionId !== undefined && bound !== undefined && entry.sessionId !== bound) return
+    if (!this.runState.running || this.cardMessageId === undefined) return
+    void this.chain(() => this.rotateCard())
   }
 
   /** Best-effort terminal patch of an ask card. */
@@ -2979,6 +3027,10 @@ export class FeishuBot {
         await this.lark.patchCard(entry.messageId, buildAskAnsweredCard(entry.questions, result.answers))
       }
       entry.resolve({ answers: result.answers })
+      // Same-chain rotation (already inside chain — never re-enqueue). The
+      // bound-session gate mirrors rotateOnAskSettle for the other terminal
+      // paths; the phone submitted, so this entry is the bound session's.
+      if (this.runState.running && this.cardMessageId !== undefined) await this.rotateCard()
     })
   }
 

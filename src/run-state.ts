@@ -104,6 +104,10 @@ export interface RunState {
   lastError: string | undefined
   /** assistant/message count within the current turn (the "rounds"). */
   rounds: number
+  /** Settled rounds carried by the CURRENT accumulating card (rotation cap). */
+  cardRounds: number
+  /** Turn-level round count when the current card started (card rounds renumber from 1). */
+  turnRoundBase: number
   /** Epoch ms when the CURRENT round started (turn start or the previous round's message). */
   roundStartedAt: number | undefined
   /** Duration of the round that just settled — the settled card's header reads it. */
@@ -209,6 +213,8 @@ export function initialRunState(toolDetail: ToolDetail = 'off'): RunState {
     stopping: false,
     lastError: undefined,
     rounds: 0,
+    cardRounds: 0,
+    turnRoundBase: 0,
     roundStartedAt: undefined,
     lastRoundDurationMs: undefined,
     lastRoundFirstTokenMs: undefined,
@@ -257,6 +263,8 @@ function beginTurn(state: RunState, time: number): void {
   state.stopping = false
   state.lastError = undefined
   state.rounds = 0
+  state.cardRounds = 0
+  state.turnRoundBase = 0
   state.roundStartedAt = time
   state.lastRoundDurationMs = undefined
   state.lastRoundText = ''
@@ -299,6 +307,29 @@ function endTurn(state: RunState, time: number, reason: string): void {
  * tools, reasoning tail and message line belong to the settled card only.
  * Turn-level state (todo, subagents, cache accounting, rounds) survives.
  */
+/**
+ * The turn's final reply text for the turn/end final card: the live
+ * `lastRoundText` when the last message has not settled yet, otherwise the
+ * last non-empty settled reply. `settleRound`'s `beginRound` clears
+ * `lastRoundText` after every assistant/message, so reading it alone at
+ * turn/end ships an empty final card — `roundReplies` survives the clear.
+ */
+export function finalReplyText(state: RunState): string {
+  if (state.lastRoundText.trim() !== '') return state.lastRoundText
+  return state.roundReplies.at(-1)?.text ?? ''
+}
+
+/** Cap on settled rounds one accumulating card carries before it rotates. */
+export const CARD_MAX_ROUNDS = 10
+
+/** Start a fresh accumulating card mid-turn: the new card shows only the
+ * rounds settled from here on, numbered from 1. Turn-level state survives. */
+export function beginCard(state: RunState): void {
+  state.cardRounds = 0
+  state.roundReplies = []
+  state.turnRoundBase = state.rounds
+}
+
 export function beginRound(state: RunState): void {
   state.currentTool = undefined
   state.thinkingSince = undefined
@@ -632,7 +663,7 @@ export function foldBoundEvent(state: RunState, event: SessionEvent): RunState {
       // rounds (pure tool calls) are skipped — they have nothing to unfold.
       if (text !== '') {
         state.roundReplies = [...state.roundReplies, {
-          round: state.rounds,
+          round: state.rounds - state.turnRoundBase,
           text,
           durationMs: state.lastRoundDurationMs,
         }]

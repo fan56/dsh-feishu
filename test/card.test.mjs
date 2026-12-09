@@ -24,9 +24,23 @@ function event(type, data, time, seq) {
   return { type, data, time, seq }
 }
 
-/** First markdown element of the turn card (status + activity). */
+/** First markdown element of the turn card (the status line). */
 function md(card) {
   return card.body.elements[0].content
+}
+
+/** All markdown elements of a card, in order. */
+function markdowns(card) {
+  return card.body.elements.filter(el => el.tag === 'markdown').map(el => el.content)
+}
+
+/** The live activity block (think/tool/streaming/error lines), pinned last. */
+function activityOf(card) {
+  return card.body.elements
+    .slice(1)
+    .filter(el => el.tag === 'markdown' && !el.content.startsWith('---'))
+    .map(el => el.content)
+    .find(content => /🤔 think|🔧 |✍️ _|⚠️ 请求失败/.test(content)) ?? ''
 }
 
 /** All collapsible panels of a card, in order. */
@@ -63,8 +77,10 @@ test('running turn card: header = latest prompt first line over id8 · profile, 
   assert.equal(card.header.template, 'blue')
   assert.equal(card.header.title.content, 'fix the login bug')
   assert.equal(card.header.subtitle.content, 'ab12cd34 · desktop')
-  // Status line + one-line think activity, no folded panels yet.
-  assert.match(md(card), /^\*\*Round 1\*\* · 🤔 thinking · 1s\n🤔 think · 1s$/)
+  // Status line stays first; the one-line think activity is pinned to the
+  // bottom (after any panels), no folded panels yet.
+  assert.match(md(card), /^\*\*Round 1\*\* · 🤔 thinking · 1s$/)
+  assert.match(activityOf(card), /^🤔 think · 1s$/)
   assert.equal(panels(card).length, 0)
   assert.ok(hash.length > 0)
 })
@@ -92,7 +108,8 @@ test('status line carries round number, phase and elapsed; fresh turn has no act
   assert.equal(md(card), '**Round 1** · ⚙️ processing · 0s')
   foldBoundEvent(state, event('tool/call', { callId: 'c', name: 'bash', arguments: '' }, 2000, 2))
   card = buildStatusCard(state, { sessionLabel: 'x', displayThink: false, now: 3000 }).card
-  assert.match(md(card), /^\*\*Round 1\*\* · 🔧 bash · 2s\n🔧 bash · ⏳ 1s$/)
+  assert.match(md(card), /^\*\*Round 1\*\* · 🔧 bash · 2s$/)
+  assert.match(activityOf(card), /^🔧 bash · ⏳ 1s$/)
 })
 
 test('orchestrator role badge rides the status line, not the prompt header', () => {
@@ -109,9 +126,9 @@ test('think tail shows on the think line only when displayThink is on', () => {
   const state = initialRunState()
   foldBoundEvent(state, event('turn/start', { turn: 1 }, 1000, 1))
   foldBoundStreamChunk(state, { type: 'reasoning-delta', text: 'deep thought' }, 1100)
-  const off = md(buildStatusCard(state, { sessionLabel: 'x', displayThink: false, now: 2000 }).card)
+  const off = activityOf(buildStatusCard(state, { sessionLabel: 'x', displayThink: false, now: 2000 }).card)
   assert.doesNotMatch(off, /deep thought/)
-  const on = md(buildStatusCard(state, { sessionLabel: 'x', displayThink: true, now: 2000 }).card)
+  const on = activityOf(buildStatusCard(state, { sessionLabel: 'x', displayThink: true, now: 2000 }).card)
   assert.match(on, /🤔 think · 1s — _deep thought_/)
 })
 
@@ -120,14 +137,14 @@ test('in-flight tool shows only its own line; settled toolDetail digest lives in
   foldBoundEvent(state, event('turn/start', { turn: 1 }, 1000, 1))
   foldBoundEvent(state, event('tool/call', { callId: 'c1', name: 'bash', arguments: '{"command":"npm test"}' }, 1100, 2))
   let card = buildStatusCard(state, { sessionLabel: 'x', displayThink: false, now: 1600 }).card
-  assert.match(md(card), /🔧 bash · ⏳ 1s/)
-  assert.doesNotMatch(md(card), /⮡ /, 'the in-flight tool has no settled digest yet')
+  assert.match(activityOf(card), /🔧 bash · ⏳ 1s/)
+  assert.doesNotMatch(activityOf(card), /⮡ /, 'the in-flight tool has no settled digest yet')
   // The digest lands when the tool settles — toolHistory keeps it for the
   // activity line even though no tool is in flight any more.
   foldBoundEvent(state, event('tool/result', { callId: 'c1', isError: false }, 1500, 3))
   assert.equal(state.toolHistory[0].detail, '{"command":"npm test"}')
   card = buildStatusCard(state, { sessionLabel: 'x', displayThink: false, now: 1600 }).card
-  assert.match(md(card), /⮡ \{"command":"npm test"\}/)
+  assert.match(activityOf(card), /⮡ \{"command":"npm test"\}/)
 })
 
 test('streaming text lands as one ✍️ line; landing the message removes it and adds a folded reply panel', () => {
@@ -135,10 +152,10 @@ test('streaming text lands as one ✍️ line; landing the message removes it an
   foldBoundEvent(state, event('turn/start', { turn: 1 }, 1000, 1))
   foldBoundStreamChunk(state, { type: 'text-delta', text: 'the fix is in\nwriting tests now' }, 1100)
   let card = buildStatusCard(state, { sessionLabel: 'x', displayThink: false, now: 2000 }).card
-  assert.match(md(card), /✍️ _writing tests now_/)
+  assert.match(activityOf(card), /✍️ _writing tests now_/)
   foldBoundEvent(state, event('assistant/message', { message: { content: [{ type: 'text', text: 'the fix is in' }] } }, 1200, 3))
   card = buildStatusCard(state, { sessionLabel: 'x', displayThink: false, now: 2000 }).card
-  assert.doesNotMatch(md(card), /✍️/)
+  assert.doesNotMatch(activityOf(card), /✍️/)
   assert.equal(panels(card).length, 1)
   assert.match(panels(card)[0].elements[0].content, /the fix is in/)
 })
@@ -280,6 +297,28 @@ test('final card: error red, aborted grey, empty last reply explicit notice, moj
   assert.equal(buildFinalCard(aborted, ctx).header.template, 'grey')
   const repair = { ...base, turnEndReason: 'completed', lastRoundText: '```ts\nconst x = 1' }
   assert.ok(buildFinalCard(repair, ctx).body.elements[0].content.endsWith('\n```'))
+})
+
+test('final card after a rotation with no live text: explicit notice when no settled reply, live text otherwise', () => {
+  // A card rotation (10th settle / settled ask) calls beginCard(), which clears
+  // roundReplies and sets turnRoundBase = rounds. If the turn then ends on a
+  // pure-tool round with no text, finalReplyText() must yield '' — the final
+  // card carries an explicit notice, never a blank body. When the last round
+  // did land text, the verbatim text wins.
+  const ctx = { sessionLabel: 'x', displayThink: false, now: 2000 }
+  const state = initialRunState()
+  state.running = false
+  state.turnEndReason = 'completed'
+  state.rounds = 1
+  state.cardRounds = 10
+  state.turnRoundBase = 1
+  state.roundReplies = []
+  state.lastRoundText = ''
+  const empty = buildFinalCard(state, ctx)
+  assert.ok(empty.body.elements.some(el => el.tag === 'markdown' && el.content.includes('本轮没有文字回复（终止原因：completed）')), 'blank rotation end must carry an explicit notice, never a bare meta line')
+  const withText = buildFinalCard({ ...state, lastRoundText: 'done' }, ctx)
+  assert.match(withText.body.elements[0].content, /^Round 1 · ✅ 完成/)
+  assert.ok(withText.body.elements.some(el => el.tag === 'markdown' && el.content.includes('done')))
 })
 
 // ------------------------------------------------------------------- phase --
@@ -620,9 +659,32 @@ test('request-error adds a warning line to the activity section, cleared by a la
   const state = initialRunState()
   foldBoundEvent(state, event('turn/start', { turn: 1 }, 1000, 1))
   foldRequestError(state, 'provider timeout after 30s')
-  assert.match(md(buildStatusCard(state, { sessionLabel: 'demo', displayThink: false, now: 1500 }).card), /⚠️ 请求失败：provider timeout after 30s/)
+  assert.match(activityOf(buildStatusCard(state, { sessionLabel: 'demo', displayThink: false, now: 1500 }).card), /⚠️ 请求失败：provider timeout after 30s/)
   foldBoundEvent(state, event('assistant/message', { message: { content: [{ type: 'text', text: 'ok' }] } }, 1600, 2))
-  assert.doesNotMatch(md(buildStatusCard(state, { sessionLabel: 'demo', displayThink: false, now: 1700 }).card), /请求失败/)
+  assert.doesNotMatch(activityOf(buildStatusCard(state, { sessionLabel: 'demo', displayThink: false, now: 1700 }).card), /请求失败/)
+})
+
+test('layout: think/tool activity is pinned below the round panels, above the footer', () => {
+  const state = repliedState(2)
+  foldBoundEvent(state, event('tool/call', { callId: 'cx', name: 'bash', arguments: '' }, 4000, 99))
+  const card = buildStatusCard(state, { sessionLabel: 'x', displayThink: false, now: 5000 }).card
+  const tags = card.body.elements.map(el => el.tag)
+  const panelIdx = tags.indexOf('collapsible_panel')
+  assert.ok(panelIdx >= 0)
+  const actIdx = card.body.elements.findIndex(el => el.tag === 'markdown' && el.content.includes('🔧 bash · ⏳'))
+  assert.ok(actIdx > panelIdx, 'activity element must come after the round panels')
+  assert.match(md(card), /^\*\*Round 3\*\*/)
+  // Nothing but (footer / buttons) may follow the activity block.
+  const after = card.body.elements.slice(actIdx + 1)
+  assert.ok(after.every(el => el.tag === 'button' || (el.tag === 'markdown' && el.content.startsWith('---'))),
+    `unexpected elements after activity: ${JSON.stringify(after.map(el => el.tag))}`)
+})
+
+test('layout: no panels and no activity → status line is the only markdown element (plus footer)', () => {
+  const state = initialRunState()
+  foldBoundEvent(state, event('turn/start', { turn: 1 }, 1000, 1))
+  const card = buildStatusCard(state, { sessionLabel: 'x', displayThink: false, now: 1000 }).card
+  assert.equal(activityOf(card), '')
 })
 
 test('child output lines never replace the operator prompt in the header', () => {

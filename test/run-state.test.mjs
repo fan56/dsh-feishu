@@ -5,6 +5,7 @@ import {
   applyRouteBackfill,
   backfillFromChildLog,
   backfillRouteFromLog,
+  beginCard,
   beginRound,
   contextTokensEstimate,
   foldBoundEvent,
@@ -605,4 +606,20 @@ test('a name-bearing tool-call run counts as the first token at time0', () => {
   ]
   foldBoundEvent(state, event('assistant/message', { message: { content: [{ type: 'text', text: '' }] }, stream }, 1200, 2))
   assert.equal(state.lastRoundFirstTokenMs, 50) // 1050 - 1000
+})
+
+test('beginCard starts a fresh card mid-turn: rounds renumber from 1, turn counters survive', () => {
+  const state = initialRunState()
+  foldBoundEvent(state, event('turn/start', { turn: 1 }, 1000, 1))
+  foldBoundEvent(state, event('assistant/message', { message: { content: [{ type: 'text', text: 'one' }] } }, 2000, 2))
+  foldBoundEvent(state, event('assistant/message', { message: { content: [{ type: 'text', text: 'two' }] } }, 3000, 3))
+  assert.deepEqual(state.roundReplies.map(r => r.round), [1, 2])
+  beginCard(state)
+  assert.equal(state.cardRounds, 0)
+  assert.equal(state.roundReplies.length, 0)
+  assert.equal(state.turnRoundBase, 2)
+  assert.equal(state.rounds, 2) // turn-level counter survives
+  foldBoundEvent(state, event('assistant/message', { message: { content: [{ type: 'text', text: 'three' }] } }, 4000, 4))
+  assert.equal(state.roundReplies[0].round, 1)
+  assert.equal(state.rounds, 3)
 })

@@ -22,7 +22,7 @@
  */
 
 import type { RunState } from './run-state.ts'
-import { cardTodos, contextTokensEstimate, ORCHESTRATOR_MAX_REVIEW_ROUNDS, reasoningTail, streamingTextTail, subagentDisplayLabel, subagentRows } from './run-state.ts'
+import { cardTodos, contextTokensEstimate, finalReplyText, ORCHESTRATOR_MAX_REVIEW_ROUNDS, reasoningTail, streamingTextTail, subagentDisplayLabel, subagentRows } from './run-state.ts'
 import { clipLine, closeOpenFence, formatDuration, formatWhen, repairMojibake, truncateBody } from './text.ts'
 import type { ResumeRow } from './resume-table.ts'
 
@@ -152,7 +152,8 @@ export function turnPhase(state: RunState): TurnPhase {
  * the total count once the turn ended.
  */
 export function roundNumber(state: RunState): number {
-  return state.running ? state.rounds + 1 : state.rounds
+  const settled = state.rounds - state.turnRoundBase
+  return state.running ? settled + 1 : settled
 }
 
 /**
@@ -561,18 +562,22 @@ export function buildStatusCard(state: RunState, context: CardContext): { card: 
   const status = `**Round ${roundNumber(state)}** · ${phaseWord} · ${formatDuration(elapsed)}${orchestratorRoleBadge(state)}`
 
   const activity = activityLines(state, now, displayThink).join('\n')
-  const lines = [status, ...(activity === '' ? [] : [activity])]
-  const markdown = lines.join('\n')
+  const markdown = status
 
   const footer = buildFooter({
     ...footerFieldsOf(state, now),
     ...(preset === undefined ? {} : { preset }),
   })
 
+  // Layout: status line first, then the round/subagent/todo panels, then the
+  // live think/tool activity pinned to the bottom (just above the footer) —
+  // the activity moves every beat, so keeping it after the panels keeps the
+  // settled history visually stable above it.
   const elements: Array<Record<string, unknown>> = [
     { tag: 'markdown', content: markdown },
     ...roundPanels(state),
     ...foldedPanels(state),
+    ...(activity === '' ? [] : [{ tag: 'markdown', content: activity }]),
   ]
   // `---` + stats is the card's closing markdown element — after all panels,
   // before the optional action button (buttons are their own element type).
@@ -613,9 +618,10 @@ export function buildFinalCard(state: RunState, context: CardContext): Schema2Ca
       : 0)}`,
     ...(state.model === undefined || state.model === '' ? [] : [`🤖 ${shortModelName(state.model)}`]),
   ].join(' · ')
-  const body = state.lastRoundText.trim() === ''
+  const finalText = finalReplyText(state)
+  const body = finalText.trim() === ''
     ? `_本轮没有文字回复（终止原因：${state.turnEndReason ?? 'unknown'}）_`
-    : closeOpenFence(repairMojibake(state.lastRoundText))
+    : closeOpenFence(repairMojibake(finalText))
   const template = state.turnEndReason === 'error' || state.turnEndReason === 'blocked'
     ? 'red'
     : state.turnEndReason === 'aborted'
