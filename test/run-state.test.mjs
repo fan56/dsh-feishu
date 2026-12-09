@@ -14,6 +14,7 @@ import {
   foldRequestError,
   foldTurnStopping,
   initialRunState,
+  planTodosOf,
   reasoningTail,
   streamingTextTail,
   subagentDisplayLabel,
@@ -358,6 +359,80 @@ test('applyRouteBackfill fills route holes and assigns the authoritative cache t
   state.model = 'live-model'
   applyRouteBackfill(state, backfillRouteFromLog([]))
   assert.equal(state.model, 'live-model')
+})
+
+// ---------------------------------------------- orchestrator role backfill --
+
+const ROLE_RECORD = 'plugin:dsh-orchestrator/role'
+
+function roleRecord(role, overrides = {}) {
+  return { role, reason: 'activate', plan: null, reviewRound: 0, notes: null, prev: null, selection: null, ...overrides }
+}
+
+test('backfill: a role record in the log restores state.orchestrator (mid-run bind badge/todos recovery)', () => {
+  const events = [
+    event('request/header', { header: { config: { provider: 'p', model: 'm' } } }, 1000, 1),
+    // The orchestrator armed mid-run — the log is the only source a mid-run
+    // bind has for it.
+    event(ROLE_RECORD, roleRecord('executor', { reason: 'handoff', plan: '# P\n\n## Steps\n1. a\n2. b', reviewRound: 0 }), 1100, 2),
+    event('assistant/message', { usage: { inputTokens: 100, outputTokens: 10 }, message: { content: [{ type: 'text', text: 'x' }] } }, 1200, 3),
+  ]
+  const backfill = backfillRouteFromLog(events)
+  assert.notEqual(backfill.orchestratorRecord, undefined, 'the last valid role record is captured')
+  const state = initialRunState()
+  applyRouteBackfill(state, backfill)
+  assert.deepEqual(state.orchestrator, { role: 'executor', reason: 'handoff', plan: '# P\n\n## Steps\n1. a\n2. b', reviewRound: 0 })
+})
+
+test('backfill: the LAST role record wins (whole-value replace, same as the live fold)', () => {
+  const events = [
+    event(ROLE_RECORD, roleRecord('executor', { reason: 'handoff', plan: '# old', reviewRound: 0 }), 1000, 1),
+    event(ROLE_RECORD, roleRecord('planner', { reason: 'review', plan: null, reviewRound: 2, prev: 'executor' }), 1100, 2),
+  ]
+  const state = initialRunState()
+  applyRouteBackfill(state, backfillRouteFromLog(events))
+  assert.deepEqual(state.orchestrator, { role: 'planner', reason: 'review', plan: undefined, reviewRound: 2 })
+})
+
+test('backfill: no role record produces no orchestrator state', () => {
+  const state = initialRunState()
+  applyRouteBackfill(state, backfillRouteFromLog([
+    event('request/header', { header: { config: { provider: 'p', model: 'm' } } }, 1000, 1),
+    event('assistant/message', { message: { content: [{ type: 'text', text: 'x' }] } }, 1100, 2),
+  ]))
+  assert.equal(state.orchestrator, undefined)
+})
+
+test('backfill: malformed role records are no-ops and never clear an earlier valid record', () => {
+  // Only malformed records → no state (and never a throw).
+  const junkOnly = initialRunState()
+  applyRouteBackfill(junkOnly, backfillRouteFromLog([
+    event(ROLE_RECORD, { role: 'boss' }, 1000, 1),
+    event(ROLE_RECORD, 42, 1100, 2),
+    event(ROLE_RECORD, null, 1200, 3),
+  ]))
+  assert.equal(junkOnly.orchestrator, undefined)
+  // A malformed record AFTER a valid one must not clear the armed state —
+  // the scan keeps the last VALID record, exactly like replaying the live fold.
+  const armed = initialRunState()
+  applyRouteBackfill(armed, backfillRouteFromLog([
+    event(ROLE_RECORD, roleRecord('executor', { reason: 'handoff', plan: '# P' }), 1000, 1),
+    event(ROLE_RECORD, { plan: '# drift' }, 1100, 2),
+  ]))
+  assert.deepEqual(armed.orchestrator, { role: 'executor', reason: 'handoff', plan: '# P', reviewRound: 0 })
+  // A REAL role:null record still clears (off/done semantics ride the backfill).
+  applyRouteBackfill(armed, backfillRouteFromLog([
+    event(ROLE_RECORD, roleRecord('executor', { reason: 'handoff', plan: '# P' }), 1000, 1),
+    event(ROLE_RECORD, roleRecord(null, { reason: 'off', prev: 'executor' }), 1100, 2),
+  ]))
+  assert.equal(armed.orchestrator, undefined)
+})
+
+test('planTodosOf: a level-1 heading (# 附录) closes the ## Steps section', () => {
+  assert.deepEqual(planTodosOf('# P\n\n## Steps\n1. a\n2. b\n\n# 附录\n1. not a step'), [
+    { content: 'a', status: 'pending' },
+    { content: 'b', status: 'pending' },
+  ])
 })
 
 

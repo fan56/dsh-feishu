@@ -36,12 +36,16 @@ import {
   buildAskAnsweredCard,
   buildAskCard,
   buildAskDismissedCard,
+  buildAskMutedNotice,
   parseAskAction,
   parseAskFormValue,
+  parseAskMuteAction,
+  type ParsedAskMuteAction,
 } from './ask-card.ts'
 import { SessionAlreadyOwnedError } from '@deepseek-ai/dsh-session-persistence'
 import { defaultRepairBackend, type RepairBackend } from './log-repair.ts'
 import {
+  buildModelCancelledCard,
   buildModelPickCard,
   buildModelProviderCard,
   buildModelProviderSettledCard,
@@ -67,6 +71,7 @@ import {
 import { buildResumePickerCard, buildResumePickedCard, parseResumeAction, type ParsedResumeAction } from './card.ts'
 import { buildBodyCard, buildPushCard, buildSessionListAsMarkdown, buildSessionListCard, buildStatusCard, parseRoundCardAction, type RoundActionOp, type Schema2Card } from './card.ts'
 import { classifyInbound, helpText, refusedReply } from './commands.ts'
+import { ORCHESTRATOR_ROLE_RECORD } from './dsh-events.ts'
 import { buildNewSessionCard, buildNewSessionCreatedCard, buildNewSessionFailedCard, parseNewSessionAction, type NewCardChoice, type NewSessionCardSpec, type NewSummaryRow } from './new-card.ts'
 import { NewSessionFlowManager, type NewSessionOutcome } from './new-flow.ts'
 import { buildBtwSnapshot, type BtwStreamChunk } from './btw.ts'
@@ -99,6 +104,7 @@ import {
   foldRequestError,
   foldTurnStopping,
   initialRunState,
+  ORCHESTRATOR_MAX_REVIEW_ROUNDS,
   type RunState,
   subagentRows,
 } from './run-state.ts'
@@ -186,6 +192,16 @@ interface PendingAsk {
   settled: boolean
   /** Race transient: the forked downstream chain (design doc §3.5). */
   downstream?: Promise<unknown>
+  /** Asking agent session id (resolved: request id, else the bound one). */
+  readonly sessionId?: string
+  /**
+   * The card's source label (askSourceLabel product) captured at creation —
+   * the muted notice must name the session EXACTLY like the card it replaced
+   * (full `<id8>·<cwd>` label, not a bare hash prefix).
+   */
+  readonly sourceLabel?: string
+  /** Set once the 🔕 mute tap patched the card — guards duplicate patches. */
+  muted?: boolean
 }
 
 /** The operator open_id a card.action payload carries, when well-formed. */
@@ -203,6 +219,49 @@ function cardOperatorOf(data: unknown): string | undefined {
  */
 export function shouldEmbedRoundText(roundText: string, bodySegmentChars: number): boolean {
   return roundText !== '' && roundText.length <= bodySegmentChars
+}
+
+/** Explicit inputs of the unified ask-claim gate (every read resolved by the caller). */
+export interface AskClaimInput {
+  /** Global ask-card silence (/feishu-plugin ask off). */
+  readonly askSilent: boolean
+  /** The persisted mute list (/mute per session). */
+  readonly mutedSessions: readonly string[]
+  /** The live bound session id; undefined = unbound (nothing is claimed). */
+  readonly boundSessionId: string | undefined
+  /**
+   * The asking session id as carried by the request (structurally unknown
+   * upstream); an ABSENT id means the bound session itself.
+   */
+  readonly requestSessionId: unknown
+}
+
+/**
+ * The unified ask/approval claim gate — one pure predicate for all five
+ * registration sites (router claim, waterfall non-race, raceAsk, approval
+ * non-race, raceApproval): the phone claims a request only when ask cards
+ * are ON (not globally silenced), the asking session is NOT muted (/mute),
+ * and the request belongs to the bound session. A false answer obligates the
+ * caller to delegate via next() (or return false to the router) — never to
+ * swallow the request. Pure and explicit-parameter so the silent ∙ mute ∙
+ * binding interaction is unit-testable without a bot.
+ */
+export function shouldClaimAsk(input: AskClaimInput): boolean {
+  const bound = input.boundSessionId
+  // '' is as good as unbound — an empty id can never match a real request.
+  if (bound === undefined || bound === '') return false
+  const asking = input.requestSessionId
+  // Only an ABSENT (or null) request id means the bound session itself; a
+  // present foreign id is not ours. null must never stringify into the
+  // phantom id 'null'; '' stays a present-but-empty foreign id (the
+  // historical claimsAskSession verdict, kept byte-for-byte).
+  if (asking !== undefined && asking !== null && String(asking) !== bound) return false
+  if (input.askSilent === true) return false
+  // The mute id resolves like askSessionId: absent or null → the bound id
+  // ('' already returned false above — it never reaches this line).
+  const sessionId = asking === undefined || asking === null ? bound : String(asking)
+  const muted = input.mutedSessions
+  return !(Array.isArray(muted) && muted.includes(sessionId))
 }
 
 const PICKER_TTL_MS = 5 * 60 * 1000
@@ -659,13 +718,18 @@ export class FeishuBot {
       case 'resume-pick': await this.handleResumePick(intent.n); break
       case 'new': await this.handleNew(); break
       case 'status': await this.reply(this.statusText()); break
+      case 'mute': await this.handleMute(); break
+      case 'unmute': await this.handleUnmute(); break
       case 'stop': await this.handleStop(); break
       case 'sub': await this.handleSub(intent.n); break
       case 'model': await this.handleModel(); break
-      case 'think': await this.interactiveCommand(runThinkCommand); break
-      case 'permission': await this.interactiveCommand(runPermissionCommand); break
-      case 'select-skill': await this.interactiveCommand(runSelectSkillCommand); break
-      case 'profile-switch': await this.interactiveCommand(runProfileSwitchCommand); break
+      // #10: interactive pickers wait for an operator tap — never await them
+      // on the inbound drain, or every later message (incl. plain prompts and
+      // /status) queues up behind a card the operator has not touched.
+      case 'think': void this.interactiveCommand(runThinkCommand).catch(error => this.ctx.logger.warn('dsh-feishu: interactive command crashed: %o', error)); break
+      case 'permission': void this.interactiveCommand(runPermissionCommand).catch(error => this.ctx.logger.warn('dsh-feishu: interactive command crashed: %o', error)); break
+      case 'select-skill': void this.interactiveCommand(runSelectSkillCommand).catch(error => this.ctx.logger.warn('dsh-feishu: interactive command crashed: %o', error)); break
+      case 'profile-switch': void this.interactiveCommand(runProfileSwitchCommand).catch(error => this.ctx.logger.warn('dsh-feishu: interactive command crashed: %o', error)); break
       case 'btw': await this.handleBtw(message, intent.line); break
       case 'onboard':
         // Desktop-only one-shot config — never let it reach the model as a
@@ -673,8 +737,16 @@ export class FeishuBot {
         await this.reply('「/feishu-onboard」是桌面端首次配置命令，请在电脑端 dsh 的 TUI 里运行；手机端完成配置后即可用 /help 开始。')
         break
       case 'display':
-        await this.store.update({ displayThink: intent.value === 'on' })
-        await this.reply(intent.value === 'on' ? '已开启思考尾行显示。' : '已关闭思考尾行显示（/feishu-plugin think on 重新开启）。')
+        if (intent.target === 'ask') {
+          // on = 弹卡开 → askSilent false; off = 静默 → askSilent true.
+          await this.store.update({ askSilent: intent.value === 'off' })
+          await this.reply(intent.value === 'on'
+            ? '已开启提问弹卡。'
+            : '已关闭提问弹卡（静默：提问与审批委托其他端；/feishu-plugin ask on 重新开启）。')
+        } else {
+          await this.store.update({ displayThink: intent.value === 'on' })
+          await this.reply(intent.value === 'on' ? '已开启思考尾行显示。' : '已关闭思考尾行显示（/feishu-plugin think on 重新开启）。')
+        }
         break
       case 'rejected':
         await this.reply(refusedReply(intent.name))
@@ -1365,6 +1437,41 @@ export class FeishuBot {
     }
   }
 
+  // ------------------------------------------------------- mute / unmute --
+
+  /**
+   * /mute — stop claiming the bound session's ask/approval requests. Muting
+   * is per-session and persisted; until /unmute the requests delegate to the
+   * remaining surfaces (GUI/CLI) via next() instead of this phone.
+   */
+  private async handleMute(): Promise<void> {
+    const id = this.boundId()
+    if (id === undefined) {
+      await this.reply('当前未绑定会话，/mute 仅作用于已绑定的会话。')
+      return
+    }
+    await this.store.muteSession(id)
+    await this.reply(`🔕 已屏蔽会话 ${id.slice(0, 8)}：其提问与审批不再发到手机（/unmute 恢复）。`)
+  }
+
+  private async handleUnmute(): Promise<void> {
+    const id = this.boundId()
+    if (id === undefined) {
+      await this.reply('当前未绑定会话，/unmute 仅作用于已绑定的会话。')
+      return
+    }
+    // Distinguish "never muted" from "unmuted now" — replying 已解除 for a
+    // session that was never on the list misleads the operator into thinking
+    // a mute existed (and that asks were being delegated somewhere).
+    const wasMuted = (this.store.get().mutedSessions ?? []).includes(id)
+    await this.store.unmuteSession(id)
+    if (!wasMuted) {
+      await this.reply(`会话 ${id.slice(0, 8)} 不在屏蔽名单中，无需解除。`)
+      return
+    }
+    await this.reply(`🔔 已解除屏蔽 ${id.slice(0, 8)}：其提问与审批恢复发到手机。`)
+  }
+
   private async handleStop(): Promise<void> {
     const agent = this.binder.getAgent()
     if (agent === undefined) {
@@ -1747,6 +1854,13 @@ export class FeishuBot {
         void this.chain(() => this.settleRound())
       } else if (event.type === 'turn/end') {
         void this.chain(() => this.finalizeTurn())
+      } else if (String(event.type) === ORCHESTRATOR_ROLE_RECORD) {
+        // Same immediate off-beat refresh as the turn-stopping / request-error
+        // folds: the role badge and plan todos change the header the operator
+        // is staring at, and waiting for the 30s beat (or the next milestone)
+        // leaves a stale card for the whole planner/executor stretch.
+        // patchCurrentCard is hash-gated and no-ops with no live card.
+        this.patchCurrentCard()
       }
       return
     }
@@ -2151,6 +2265,19 @@ export class FeishuBot {
     return out
   }
 
+  /** Patch a live /model flow's card(s) grey and forget the flow (#10). */
+  private cancelLiveModelFlow(): void {
+    const flow = this.modelFlow
+    if (flow === undefined) return
+    this.modelFlow = undefined
+    if (flow.cardMessageId !== undefined) {
+      void this.chain(() => this.lark.patchCard(flow.cardMessageId!, buildModelCancelledCard('模型选择已取消')))
+    }
+    if (flow.providerCardMessageId !== undefined) {
+      void this.chain(() => this.lark.patchCard(flow.providerCardMessageId!, buildModelCancelledCard('模型选择已取消')))
+    }
+  }
+
   /**
    * /model step 1: list the registered providers (grouped classification —
    * the next step lists the chosen provider's models).
@@ -2167,6 +2294,9 @@ export class FeishuBot {
       await this.reply('没有已注册的 provider。')
       return
     }
+    // A re-entry while a card is still live must not leave a clickable orphan:
+    // grey out the old card(s) before replacing the flow (#10).
+    this.cancelLiveModelFlow()
     const flowId = randomUUID()
     this.modelFlow = { id: flowId, provider: undefined, providerCardMessageId: undefined, cardMessageId: undefined }
     const current = this.runState.provider !== undefined && this.runState.model !== undefined
@@ -2177,39 +2307,44 @@ export class FeishuBot {
   }
 
   /** /model step 2: list the chosen provider's models. */
-  private async handleModelProviderPicked(parsed: { provider: string; flowId: string }): Promise<void> {
+  private async handleModelProviderPicked(parsed: { provider?: string; flowId: string; cancel?: boolean }): Promise<void> {
     if (this.modelFlow === undefined || this.modelFlow.id !== parsed.flowId) return
+    if (parsed.cancel === true) {
+      this.cancelLiveModelFlow()
+      return
+    }
+    const provider = parsed.provider!
     const llm = this.llm()
     if (llm === undefined || typeof llm.listModels !== 'function') return
     let models: readonly ModelInfo[]
     try {
-      models = await llm.listModels(parsed.provider)
+      models = await llm.listModels(provider)
     } catch (error) {
       await this.reply(`列出模型失败：${clipLine(String(error instanceof Error ? error.message : error), 200)}`)
       return
     }
     if (models.length === 0) {
-      await this.reply(`provider ${parsed.provider} 没有可用模型。`)
+      await this.reply(`provider ${provider} 没有可用模型。`)
       return
     }
     // Context windows come from resolveModelInfo, not the catalog — enrich
     // best-effort so the picker shows `· 128k ctx` per model when known.
     let enriched: readonly ModelInfo[] = models
     try {
-      enriched = await this.enrichModelsWithContext(llm, parsed.provider, models)
+      enriched = await this.enrichModelsWithContext(llm, provider, models)
     } catch {
       // Enrichment is cosmetic — a failure degrades to the plain catalog.
     }
-    this.modelFlow.provider = parsed.provider
+    this.modelFlow.provider = provider
     const chatId = this.store.get().lastChatId
     if (chatId === undefined) return
-    const messageId = await this.lark.sendCard(chatId, buildModelPickCard(parsed.provider, enriched, parsed.flowId))
+    const messageId = await this.lark.sendCard(chatId, buildModelPickCard(provider, enriched, parsed.flowId))
     if (this.modelFlow === undefined) return
     // Grey out the provider card — the flow moved on; a stale submit there
     // would otherwise be a silent no-op.
     if (this.modelFlow.providerCardMessageId !== undefined) {
       const providerCardId = this.modelFlow.providerCardMessageId
-      void this.chain(() => this.lark.patchCard(providerCardId, buildModelProviderSettledCard(parsed.provider)))
+      void this.chain(() => this.lark.patchCard(providerCardId, buildModelProviderSettledCard(provider)))
       this.modelFlow.providerCardMessageId = undefined
     }
     if (messageId !== undefined) this.modelFlow.cardMessageId = messageId
@@ -2305,11 +2440,20 @@ export class FeishuBot {
    * ref; otherwise remember the pick as the phone default (used by /new)
    * and point desktop-driven sessions at the desktop switcher.
    */
-  private async handleModelSubmitted(parsed: { flowId: string; model: string }): Promise<void> {
+  private async handleModelSubmitted(parsed: { flowId: string; model?: string; cancel?: boolean }): Promise<void> {
     const flow = this.modelFlow
-    if (flow === undefined || flow.id !== parsed.flowId || flow.provider === undefined) return
+    if (flow === undefined || flow.id !== parsed.flowId) return
+    // #10: cancel carries no form_value/model — settle the flow grey without
+    // applying anything. Must run before the provider guard: a provider-step
+    // cancel can arrive while flow.provider is still undefined.
+    if (parsed.cancel === true) {
+      this.cancelLiveModelFlow()
+      return
+    }
+    if (flow.provider === undefined) return
+    const model = parsed.model!
     this.modelFlow = undefined
-    const selection: ModelSelectionUpdate = { provider: flow.provider, model: parsed.model }
+    const selection: ModelSelectionUpdate = { provider: flow.provider, model }
     const target = await this.applyModelSelection(selection)
     const bound = this.binder.getSessionId()
     const chatId = this.store.get().lastChatId
@@ -2350,7 +2494,7 @@ export class FeishuBot {
       && !(race && this.config.askRouterTakeover === true)) {
       const dispose = router.register({
         name: 'feishu',
-        claim: request => this.claimsAskSession(request),
+        claim: request => this.shouldClaimAsk(request),
         ask,
         settled: (request, by) => this.dismissAsk(request, by),
       })
@@ -2375,7 +2519,7 @@ export class FeishuBot {
       return
     }
     this.cleanupFns.push(registerWaterfall('user-questions/request', (request, next) => (
-      this.claimsAskSession(request) ? ask(request) : next()
+      this.shouldClaimAsk(request) ? ask(request) : next()
     )))
   }
 
@@ -2385,7 +2529,7 @@ export class FeishuBot {
    * the same tick and let the arbiter pick the first settle.
    */
   private raceAsk(request: AskRequestLike, next: () => Promise<AskUserQuestionAnswer>): Promise<AskUserQuestionAnswer> {
-    if (!this.claimsAskSession(request)) return next()
+    if (!this.shouldClaimAsk(request)) return next()
     // next() starts the downstream chain synchronously; a synchronous throw
     // becomes a rejection via the Promise executor (§3.4.3).
     const downstream = new Promise<AskUserQuestionAnswer>(resolve => resolve(next()))
@@ -2416,7 +2560,74 @@ export class FeishuBot {
     const bound = this.binder.getSessionId()
     if (bound === undefined) return false
     const asking = request.agent?.session?.id
-    return asking === undefined ? true : String(asking) === bound
+    // null is an absent id (never the phantom string 'null'); '' stays a
+    // present-but-empty foreign id (String('') never equals a real id).
+    return asking === undefined || asking === null ? true : String(asking) === bound
+  }
+
+  /**
+   * The unified claim gate applied to a live request (see the module-level
+   * pure shouldClaimAsk): resolves the store/binder reads once and delegates.
+   * The five registration sites (router claim, waterfall non-race, raceAsk,
+   * approval non-race, raceApproval) all ask exactly this — a false answer
+   * means delegate via next(), never swallow.
+   */
+  private shouldClaimAsk(request: { readonly agent?: { readonly session?: { readonly id?: unknown } } }): boolean {
+    const state = this.store.get()
+    return shouldClaimAsk({
+      askSilent: state.askSilent === true,
+      mutedSessions: state.mutedSessions,
+      boundSessionId: this.binder.getSessionId(),
+      requestSessionId: request.agent?.session?.id,
+    })
+  }
+
+  /**
+   * The asking agent session id, resolved: the request's own id when present,
+   * else the bound session's (claimsAskSession treats a missing request id —
+   * undefined OR null, never the phantom string 'null' — as its own).
+   * A present-but-EMPTY '' id does NOT fall back to the bound session: the
+   * claim gates rule it foreign, and falling back here would mint the
+   * self-contradicting label 「未绑定 · <boundId>」. undefined when neither
+   * exists.
+   */
+  private askSessionId(request: { readonly agent?: { readonly session?: { readonly id?: unknown } } }): string | undefined {
+    const asking = request.agent?.session?.id
+    const id = asking === '' ? undefined
+      : asking === undefined || asking === null ? this.binder.getSessionId()
+      : String(asking)
+    return id === '' ? undefined : id
+  }
+
+  /**
+   * Source label for ask/approval cards: `<id 前 8 位>·<cwd 末段>` naming the
+   * asking session (cwd from the host sessions registry; missing cwd → the id
+   * prefix alone; no id at all → undefined, legacy rendering). Targets that
+   * are NOT the bound session carry the 未绑定 prefix, mirroring
+   * claimsAskSession.
+   */
+  private askSourceLabel(request: { readonly agent?: { readonly session?: { readonly id?: unknown } } }): string | undefined {
+    const id = this.askSessionId(request)
+    if (id === undefined) return undefined
+    let base: string | undefined
+    try {
+      // ctx.get (NOT property access) inside try/catch — same precedent as
+      // backfillRoute/backfillChild: a sessions lookup that throws (service
+      // not declared in `inject`) must never fail the card; degrade to the
+      // bare id prefix without the cwd suffix.
+      const sessions = this.ctx.get('sessions') as
+        | { get(sessionId: string): { header?: { cwd?: string } } | undefined }
+        | undefined
+      const cwd = sessions?.get(id)?.header?.cwd
+      base = typeof cwd === 'string' && cwd !== ''
+        ? cwd.split('/').filter(part => part !== '').at(-1)
+        : undefined
+    } catch (error) {
+      this.ctx.logger.warn('dsh-feishu: ask source label for %s failed: %o', id, error)
+      base = undefined
+    }
+    const label = base === undefined ? id.slice(0, 8) : `${id.slice(0, 8)}·${base}`
+    return this.claimsAskSession(request) ? label : `未绑定 · ${label}`
   }
 
   /**
@@ -2436,6 +2647,10 @@ export class FeishuBot {
         return
       }
       const questionId = randomUUID()
+      // The source label is resolved ONCE and cached on the entry: the card
+      // and its later muted notice must name the session identically (a
+      // re-resolution could drift if the sessions registry changed mid-card).
+      const sourceLabel = this.askSourceLabel(request)
       const entry: PendingAsk = {
         questionId,
         questions: [...request.questions],
@@ -2443,6 +2658,8 @@ export class FeishuBot {
         resolve,
         reject,
         settled: false,
+        sessionId: this.askSessionId(request),
+        sourceLabel,
       }
       this.pendingAsks.set(questionId, entry)
       // Race mode uses the entry handle to dismiss the card when downstream
@@ -2455,7 +2672,7 @@ export class FeishuBot {
         entry.reject(new UserQuestionError('ask_user_question was aborted before the user answered', 'ASK_ABORTED'))
       }, { once: true })
       void this.chain(async () => {
-        const messageId = await this.lark.sendCard(chatId, buildAskCard(entry.questions, questionId))
+        const messageId = await this.lark.sendCard(chatId, buildAskCard(entry.questions, questionId, entry.sourceLabel))
         if (!this.pendingAsks.has(questionId)) {
           // Aborted while the send was in flight — dismiss the stray card.
           if (messageId !== undefined) await this.lark.patchCard(messageId, buildAskDismissedCard(entry.questions, 'cancelled', ''))
@@ -2493,6 +2710,42 @@ export class FeishuBot {
     void this.chain(() => this.lark.patchCard(entry.messageId!, card))
   }
 
+  /**
+   * 🔕 mute tap on an ask card: persist the mute for the ASKING session and
+   * patch the card to the muted notice. This pending ask stays OPEN and
+   * submittable — the tap never resolves or drops it; `entry.muted` only
+   * guards duplicate card patches on repeated taps. A stale card (entry gone)
+   * or an unresolvable asking session answers back instead of staying silent.
+   * A terminal settle (submit / dismiss / abort) landing while the mute write
+   * is suspended wins: the post-await re-check drops the muted patch so it
+   * cannot trail the terminal patch and resurrect a zombie form card — and
+   * when it does patch, it patches INLINE (this handler runs as a card-chain
+   * task; a second enqueue would queue BEHIND any concurrent terminal patch).
+   */
+  private async handleAskMuteAction(parsed: ParsedAskMuteAction): Promise<void> {
+    const entry = this.pendingAsks.get(parsed.questionId)
+    if (entry === undefined) {
+      await this.reply('未找到对应的提问（卡片可能已结束），无法屏蔽。')
+      return
+    }
+    if (entry.sessionId === undefined) {
+      await this.reply('无法确定该提问的来源会话，暂不能屏蔽；可用 /mute 屏蔽当前绑定的会话。')
+      return
+    }
+    await this.store.muteSession(entry.sessionId)
+    // The mute write suspended this chain task — re-check before patching:
+    // gone from pendingAsks / settled means a terminal patch already owns the
+    // card; muted means the notice is already up (repeated tap, idempotent).
+    if (!this.pendingAsks.has(entry.questionId) || entry.settled || entry.muted === true) return
+    entry.muted = true
+    if (entry.messageId !== undefined) {
+      // The FULL cached source label (same as the original card's subtitle),
+      // not a bare hash prefix — the notice must not rename the session.
+      const label = entry.sourceLabel ?? `${entry.sessionId.slice(0, 8)}`
+      await this.lark.patchCard(entry.messageId, buildAskMutedNotice(entry.questions, entry.questionId, label))
+    }
+  }
+
   // ------------------------------------------------------- approval surface --
 
   /**
@@ -2520,7 +2773,7 @@ export class FeishuBot {
     }
     this.cleanupFns.push(registerWaterfall('approval/request', async (request, next) => {
       const chatId = this.store.get().lastChatId
-      if (chatId === undefined || !this.claimsAskSession(request)) return next()
+      if (chatId === undefined || !this.shouldClaimAsk(request)) return next()
       return this.approvalViaCard(chatId, request)
     }))
   }
@@ -2546,7 +2799,7 @@ export class FeishuBot {
     next: () => Promise<ApprovalOutcomeLike>,
   ): Promise<ApprovalOutcomeLike> {
     const chatId = this.store.get().lastChatId
-    if (chatId === undefined || !this.claimsAskSession(request)) return next()
+    if (chatId === undefined || !this.shouldClaimAsk(request)) return next()
     const downstream = new Promise<ApprovalOutcomeLike>(resolve => resolve(next()))
     let dismiss: (() => void) | undefined
     let downstreamWon = false
@@ -2576,9 +2829,16 @@ export class FeishuBot {
     const detail = request.reason === undefined || request.reason === ''
       ? ''
       : `：${clipLine(request.reason, 200)}`
+    // Same source line as the ask card subtitle (incl. the 未绑定 prefix);
+    // no session id at all → no source line, legacy description verbatim.
+    const source = this.askSourceLabel(request)
+    const sourceLine = source === undefined ? '' : `\n会话 ${source}`
+    // SelectorSpec carries no extra buttons — the mute affordance on approval
+    // cards is this one text hint (the ask cards carry a real 🔕 button).
+    const muteHint = '\n🔕 不想在此处理？/mute 可屏蔽此会话的后续审批'
     return {
       title: '🔐 权限审批',
-      description: `工具 \`${request.toolName}\`${detail}`,
+      description: `工具 \`${request.toolName}\`${detail}${sourceLine}${muteHint}`,
       mode: 'buttons',
       // 拒绝 = 拒绝一次工具执行，误触成本高 — 取消（拒绝）按钮要求二次确认。
       confirmCancel: true,
@@ -2688,6 +2948,15 @@ export class FeishuBot {
     }
     const parsed = parseAskAction(data)
     if (parsed === undefined) {
+      // 🔕 mute tap on an ask card — same operator gate as every interactive
+      // surface; its value marker is mutually exclusive with the submit and
+      // selector markers, and rides BEFORE the (last) selector fallback.
+      const mute = parseAskMuteAction(data)
+      if (mute !== undefined) {
+        if (!this.mayOperate(operator)) return
+        void this.chain(() => this.handleAskMuteAction(mute))
+        return
+      }
       // Selector FW submits ride LAST in the parser chain — the marker is
       // mutually exclusive with every parser above (ask included), so this
       // branch is only reachable for payloads none of them claimed.
@@ -2770,7 +3039,21 @@ export class FeishuBot {
       lines.push(`▶ 本轮：${parts.join(' · ')}`)
       if (state.lastAssistantLine !== undefined) lines.push(`最后输出：${clipLine(state.lastAssistantLine, 80)}`)
     }
-    lines.push(`🖥 think 尾行：${this.store.get().displayThink ? 'on' : 'off'}（/display think on|off）`)
+    const orch = state.orchestrator
+    if (orch !== undefined) {
+      const role = orch.role === 'planner'
+        ? (orch.reason === 'review' ? `复核 Round ${orch.reviewRound}/${ORCHESTRATOR_MAX_REVIEW_ROUNDS}` : 'Planner')
+        : 'Executor'
+      lines.push(`🧠 orchestrator：${role}（${orch.reason || 'active'}）`)
+    }
+    lines.push(`🖥 think 尾行：${this.store.get().displayThink ? 'on' : 'off'}（/feishu-plugin think on|off）`)
+    // askSilent=true means the cards are OFF (silent) — the status line reports
+    // the operator-facing 弹卡 state, not the internal flag.
+    lines.push(`🔔 ask 弹卡：${this.store.get().askSilent === true ? 'off' : 'on'}（/feishu-plugin ask on|off）`)
+    const muted = this.store.get().mutedSessions ?? []
+    lines.push(muted.length === 0
+      ? '🔕 已屏蔽会话：无（/mute 屏蔽当前会话）'
+      : `🔕 已屏蔽会话：${muted.map(id => id.slice(0, 8)).join('、')}（/unmute 解除）`)
     return lines.join('\n')
   }
 }

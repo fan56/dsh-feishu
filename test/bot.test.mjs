@@ -1,6 +1,12 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { FeishuBot, shouldEmbedRoundText } from '../lib/bot.js'
+import {
+  buildModelPickCard,
+  buildModelProviderCard,
+  parseModelProviderAction,
+  parseModelSubmitAction,
+} from '../lib/model-card.js'
 
 /** Minimal FeishuBot with faked deps; private internals are driven directly. */
 function makeBot(lark, clock) {
@@ -1139,7 +1145,7 @@ test('/model step 1 lists providers; step 2 lists the chosen provider models', a
   await bot.handleModel()
   assert.equal(sends.length, 1)
   assert.match(sends[0].header.title.content, /1\/2 Provider/)
-  const providerForm = sends[0].body.elements.at(-1)
+  const providerForm = sends[0].body.elements.find(e => e.tag === 'form')
   assert.deepEqual(providerForm.elements[0].options.map(o => o.value), ['openrouter', 'zhipu'])
 
   const flowId = providerForm.elements[1].name.replace('dsh_feishu_model_provider_', '')
@@ -1225,6 +1231,139 @@ test('model card callbacks from non-operators are silent no-ops', async () => {
   assert.equal(state.phoneModel, undefined)
   assert.equal(patches.length, patchesBefore)
   assert.equal(sends.length, sendsAfterPick)
+})
+
+// ------------------------------------------------------- /model cancel (#10) --
+
+test('/model two-step cards each carry a uniquely-named cancel button outside the form', () => {
+  const provider = buildModelProviderCard(modelProviders, 'flow-c', { provider: 'zhipu', model: 'glm-4.6' })
+  const pick = buildModelPickCard('zhipu', [{ id: 'glm-4.7', name: 'GLM-4.7' }], 'flow-c')
+  for (const [card, cancelPrefix] of [
+    [provider, 'dsh_feishu_model_provider_cancel_'],
+    [pick, 'dsh_feishu_model_cancel_'],
+  ]) {
+    const buttons = card.body.elements.filter(e => e.tag === 'button')
+    const cancels = buttons.filter(b => b.value.cancel === true)
+    assert.equal(cancels.length, 1, 'exactly one cancel button')
+    assert.ok(cancels[0].name.startsWith(cancelPrefix))
+    assert.ok(!cancels[0].name.startsWith('dsh_feishu_model_provider_') || cancels[0].name.startsWith('dsh_feishu_model_provider_cancel_'))
+    assert.ok(!cancels[0].name.startsWith('dsh_feishu_model_submit_'))
+    assert.equal(cancels[0].text.content, '取消')
+    assert.equal(cancels[0].form_action_type, undefined)
+    assert.equal(new Set(buttons.map(b => b.name)).size, buttons.length)
+    for (const button of buttons) assert.notEqual(button.value, undefined)
+  }
+})
+
+test('model parsers recognize cancel without form_value; foreign markers still lose', () => {
+  for (const [parse, action, namePrefix] of [
+    [parseModelProviderAction, 'dsh_feishu_model_provider', 'dsh_feishu_model_provider_'],
+    [parseModelSubmitAction, 'dsh_feishu_model_submit', 'dsh_feishu_model_submit_'],
+  ]) {
+    assert.deepEqual(
+      parse({ action: { tag: 'button', name: `${namePrefix}flow-c`, value: { action, flow_id: 'flow-c', cancel: true } } }),
+      { flowId: 'flow-c', cancel: true },
+    )
+    // A plain submit without form_value is still rejected — cancel is explicit.
+    assert.equal(parse({ action: { value: { action, flow_id: 'flow-c' } } }), undefined)
+    // A foreign marker carrying cancel is never claimed by our parser.
+    for (const marker of ['dsh_feishu_sel', 'dsh_feishu_ask_submit', 'dsh_feishu_model_submit', 'dsh_feishu_model_provider']) {
+      if (marker === action) continue
+      assert.equal(parse({ action: { value: { action: marker, flow_id: 'flow-c', cancel: true } } }), undefined)
+    }
+  }
+})
+
+test('/model provider-step cancel greys the card, clears the flow, and blocks old submits', async () => {
+  const listModels = []
+  const llm = {
+    listProviders: () => modelProviders,
+    async listModels(provider) { listModels.push(provider); return [{ id: 'glm-4.7', name: 'GLM-4.7' }] },
+  }
+  const { bot, sends, patches, state } = modelBot(llm, fakeModelSurface())
+  await bot.handleModel()
+  const flowId = bot.modelFlow.id
+
+  bot.onCardAction({
+    operator: { open_id: 'ou_op' },
+    action: {
+      tag: 'button',
+      name: `dsh_feishu_model_provider_cancel_${flowId}`,
+      value: { action: 'dsh_feishu_model_provider', flow_id: flowId, cancel: true },
+    },
+  })
+  await new Promise(r => setTimeout(r, 5))
+  assert.equal(bot.modelFlow, undefined)
+  assert.equal(patches.length, 1)
+  assert.match(patches[0].card.header.title.content, /已取消选择模型/)
+  assert.equal(patches[0].card.header.template, 'grey')
+
+  // A late submit on the old flow id is a no-op: no model listing, no new card.
+  bot.onCardAction({
+    operator: { open_id: 'ou_op' },
+    action: {
+      tag: 'button',
+      name: `dsh_feishu_model_provider_${flowId}`,
+      value: { action: 'dsh_feishu_model_provider', flow_id: flowId },
+      form_value: { provider: 'zhipu' },
+    },
+  })
+  await new Promise(r => setTimeout(r, 5))
+  assert.deepEqual(listModels, [])
+  assert.equal(sends.length, 1)
+  assert.equal(state.phoneModel, undefined)
+})
+
+test('/model model-step cancel applies nothing; late submit is a no-op', async () => {
+  const llm = { listProviders: () => modelProviders, async listModels() { return [{ id: 'glm-4.7', name: 'GLM-4.7' }] } }
+  const surface = fakeModelSurface({ provider: 'zhipu', model: 'glm-4.6' })
+  const { bot, sends, patches, state } = modelBot(llm, surface)
+  await bot.handleModel()
+  await bot.handleModelProviderPicked({ provider: 'zhipu', flowId: bot.modelFlow.id })
+  const flowId = bot.modelFlow.id
+
+  bot.onCardAction({
+    operator: { open_id: 'ou_op' },
+    action: {
+      tag: 'button',
+      name: `dsh_feishu_model_cancel_${flowId}`,
+      value: { action: 'dsh_feishu_model_submit', flow_id: flowId, provider: 'zhipu', cancel: true },
+    },
+  })
+  await new Promise(r => setTimeout(r, 5))
+  assert.equal(bot.modelFlow, undefined)
+  assert.ok(patches.some(p => /已取消选择模型/.test(p.card.header.title.content)))
+  assert.deepEqual(surface.written, [])
+  assert.deepEqual(surface.current(), { provider: 'zhipu', model: 'glm-4.6' })
+  assert.equal(state.phoneModel, undefined)
+
+  // Old flow id submit after cancel: no apply, no new card.
+  const sendsBefore = sends.length
+  bot.onCardAction({
+    operator: { open_id: 'ou_op' },
+    action: {
+      tag: 'button',
+      name: `dsh_feishu_model_submit_${flowId}`,
+      value: { action: 'dsh_feishu_model_submit', flow_id: flowId, provider: 'zhipu' },
+      form_value: { model: 'glm-4.7' },
+    },
+  })
+  await new Promise(r => setTimeout(r, 5))
+  assert.deepEqual(surface.written, [])
+  assert.equal(sends.length, sendsBefore)
+})
+
+test('/model re-entry greys the still-live old provider card before opening a new flow', async () => {
+  const llm = { listProviders: () => modelProviders, async listModels() { return [{ id: 'glm-4.7', name: 'GLM-4.7' }] } }
+  const { bot, patches } = modelBot(llm, fakeModelSurface())
+  await bot.handleModel()
+  const oldId = bot.modelFlow.id
+  const oldCardId = bot.modelFlow.providerCardMessageId
+
+  await bot.handleModel()
+  await new Promise(r => setTimeout(r, 5))
+  assert.notEqual(bot.modelFlow.id, oldId)
+  assert.ok(patches.some(p => p.id === oldCardId && /已取消选择模型/.test(p.card.header.title.content)))
 })
 
 test('resume picker submit from a non-operator is a silent no-op', async () => {
@@ -1376,7 +1515,7 @@ test('/model step 2 appends the context window when resolveModelInfo knows it', 
   await bot.handleModel()
   await bot.handleModelProviderPicked({ provider: 'zhipu', flowId: bot.modelFlow.id })
   assert.equal(sends.length, 2)
-  const options = sends[1].body.elements.at(-1).elements[0].options
+  const options = sends[1].body.elements.find(e => e.tag === 'form').elements[0].options
   assert.equal(options[0].text.content, 'GLM-4.7 (glm-4.7) · 131k ctx')
   assert.equal(options[1].text.content, 'GLM-4.6 (glm-4.6) · 33k ctx')
 })
@@ -1395,7 +1534,7 @@ test('/model step 2 degrades to the plain catalog when context resolution fails'
   await bot.handleModel()
   await bot.handleModelProviderPicked({ provider: 'zhipu', flowId: bot.modelFlow.id })
   assert.equal(sends.length, 2)
-  const options = sends[1].body.elements.at(-1).elements[0].options
+  const options = sends[1].body.elements.find(e => e.tag === 'form').elements[0].options
   // No context suffix — the picker still works.
   assert.equal(options[0].text.content, 'GLM-4.7 (glm-4.7)')
 })

@@ -17,6 +17,9 @@ Drive an existing [dsh](https://github.com/deepseek-ai/deepseek-harness) (DeepSe
 - **Quick actions on the round card**: ⛔ 停止 while a turn runs, ▶️ 继续 once it ends — one tap instead of typing
 - **Approval cards**: when the host's approval waterfall asks for a sandbox escalation, the phone gets a **✅ 允许一次 / ❌ 拒绝** card — an unattended run no longer stalls at the desk (the session's approval policy must be `ask`; expiry fails closed)
 - **Interactive ask-user cards**: when the agent calls `ask_user_question`, your phone gets an **interactive card** (dropdown / multi-select / text input + submit); the answer flows straight back. Pair it with [ask-router](https://www.npmjs.com/package/@aiwayds/dsh-ask-router) for **both desktop and phone prompting — first answer wins**
+- **Source-tagged ask & approval cards**: both cards name the asking session — the first 8 chars of the session id · directory name (e.g. `a1b2c3d4·dsh-feishu`); a prompt coming from a session other than the bound one carries an `未绑定 · ` ("unbound") prefix, so you always know who's asking
+- **Per-session mute & global silence**: a 🔕 屏蔽此会话 ("mute this session") button at the tail of every ask card stops that session's future ask/approval cards (the card in front of you stays answerable); `/mute` `/unmute` do the same from the command line; `/feishu-plugin ask off` silences everything at once. Neither ever swallows a message — the plugin steps aside and other plugins handle the prompt as usual
+- **dsh-orchestrator loop awareness**: while the bound session runs the orchestrator loop, round-card titles carry a role badge (🧠 Planner / 🔧 Executor / 🔁 Review N/10), the card's todo section prefers the executor's plan checklist, `/status` shows a role line, and a mid-run takeover (`/resume`, or the automatic rebind after a restart) backfills the role state from the session log
 - **Group chats**: pull the bot into a Feishu group — @-mention it to dispatch work or run commands (allowlisted members only, silent to everyone else); in the group the bot is actively driving, images flow **without** a mention
 - **Image dispatch**: send a picture in DM — it is downloaded, media-type sniffed, committed as a durable attachment and injected into the session as an image block (the session's model route must accept image input)
 - **Background push** (`backgroundPush`): completion cards for sessions the phone is *not* bound to — cron deliveries and subagent settlements (mode `cron`), or every finished turn (mode `all`); off by default, the bot never messages unprompted unless told to
@@ -25,7 +28,9 @@ Drive an existing [dsh](https://github.com/deepseek-ai/deepseek-harness) (DeepSe
 - **Interactive pickers for the desktop selectors**: `/think` (reasoning
   effort), `/permission` (permission preset), `/select-skill` (skill
   activation) and `/profile-switch` (model profiles) render as one-tap
-  selection cards on the phone
+  selection cards on the phone; every picker card is cancellable — tap 取消 to
+  skip it without injecting a skill or switching a model, and other messages
+  still go through while the card is open
 - **Interactive /resume**: pick a session from the card (dropdown + enter), or just reply `/resume N`
 - **One-tap corrupt-log repair**: if /resume hits a damaged session log (historical double-writer writes), the bot offers a repair card — it rebuilds the log in place (the original is kept as a backup) and re-enters the session
 - **`/new` starts a fresh session** that inherits the previous one's working directory, model and reasoning effort
@@ -241,7 +246,9 @@ Plugin unload (reload, disable, process exit) settles pending phone-side flows: 
 | `/new` | Start a brand-new session and bind to it (inherits cwd, model and reasoning effort) |
 | `/stop` | Abort the running turn (queued messages survive) |
 | `/btw <question>` | **By-the-way side question** while the main task runs: one tool-less model call over a recent-conversation snapshot, streamed into its own card — the main line never notices. Not kept in the session; idle main line refuses; `--model provider/model` overrides the route; bare `/btw` re-sends the last exchange (`btwContextMessages` config sizes the snapshot) |
-| `/status` | Binding and run status |
+| `/status` | Binding and run status (includes the ask-card switch, muted sessions, and the orchestrator role line) |
+| `/mute` | **Mute the bound session**: its future ask/approval cards stop popping on the phone (the plugin steps aside — other plugins/surfaces keep handling them). Mute is per-session and persisted; `/unmute` reverses it |
+| `/unmute` | Unmute the current session |
 | `/sub N` | Inspect the Nth subagent |
 | `/model` | **Interactive model picker** (two steps: pick a provider → pick one of its models); live-switches bot-created sessions, otherwise saved as the phone default (applies to /new) |
 | `/think` | **Interactive reasoning-effort picker** for the current model (adapter-provided efforts + provider default); live-switches bot-created sessions, otherwise saved as the phone default |
@@ -249,6 +256,7 @@ Plugin unload (reload, disable, process exit) settles pending phone-side flows: 
 | `/select-skill` | **Interactive skill picker** (user-invocable skills of the bound workspace); activation rides dsh's native `/name` skill gesture |
 | `/profile-switch` | **Interactive model-profile switcher** over `$DSH_HOME/model-profiles.json`; applies the profile's provider/model/effort (agent frontmatter updates remain desktop-only) |
 | `/feishu-plugin think on\|off` | Toggle the reasoning tail in the activity section (default on) |
+| `/feishu-plugin ask on\|off` | Toggle ask/approval cards (default on): `off` is full silence — no ask or approval card pops for any session (messages are still handled by other plugins as usual); `on` restores cards |
 | `/settings` `/preset` `/theme` `/reload` `/hotkeys` `/model-sync` `/export` `/agents` `/subagents` `/profile-cfg` `/login` `/logout` `/skills` | Provided by the desktop **dsh-tui-pi** plugin (interactive panels) — the phone refuses them with a desktop pointer (and a phone-side stand-in hint where one exists, e.g. `/skills` → `/select-skill`) |
 | `/goal` `/dcp` | Exist in the dsh runtime but not yet adapted — refused with a desktop pointer |
 | `/session` | Mirrored to `/status` |
@@ -263,6 +271,30 @@ Typical flow:
 Session running on your desktop → open Feishu on the train → /resume and pick it
 → keep going from the phone (auto-steer) → answer ask cards with a tap → /stop anytime
 ```
+
+## 🔕 Mute & silence: when you'd rather not answer on the phone
+
+Three granularities, from one card to everything:
+
+1. **Per-card mute**: every ask card carries a 🔕 屏蔽此会话 ("mute this session") button — tap it and that session's future ask/approval cards stop popping on the phone, while **the card in front of you stays fully answerable** (the card turns into a grey notice with the form intact, still submittable). Approval cards can't carry the button (card-control limits), so their description shows a `/mute` text hint instead — sending `/mute` has the same effect.
+2. **Per-session mute**: `/mute` mutes the bound session (remembered per session, across restarts), `/unmute` unmutes; `/status` lists muted sessions.
+3. **Global silence**: `/feishu-plugin ask off` silences ask/approval cards for all sessions; `on` restores them.
+
+**Semantics**: muting and silence never swallow anything — the plugin simply steps aside and the prompts are handled by the remaining plugins/surfaces (desktop TUI, CLI, …) exactly as before; the phone just stops popping cards. New prompts pop again once you unmute (or switch `ask on`).
+
+## 🧠 dsh-orchestrator loop awareness
+
+While the bound session runs the dsh-orchestrator loop, cards and status follow the loop's role:
+
+- **Role badges**: the round-card title trails the current role — `· 🧠 Planner` (planning), `· 🔧 Executor` (executing), `· 🔁 Review N/10` (the Nth review round); sessions not running the loop render exactly as before
+- **Plan todos rendered first**: in the Executor phase the card's todo section prefers the checklist parsed from the planner's plan (the numbered list under the plan's `## Steps` / `## 执行步骤` heading); once the executor's live todo/write snapshot arrives it wins (ticks visible in real time); with no parseable plan steps the plain todo view renders as before
+- **/status role line**: a line like `🧠 orchestrator：Planner（handoff）` shows the current role and why it was entered; during a review it reads `复核 Round N/10`
+- **Mid-run takeover backfill**: `/resume` into a mid-loop session, or the automatic rebind after a dsh restart, backfills the role state from the session log (role, review round, plan steps) — cards and /status show the right role immediately, no need to wait for the next transition
+
+Known tradeoffs:
+
+- At the instant a turn switches, the todos may briefly render all-unchecked — the executor's next todo/write snapshot restores them
+- The `Review N/10` denominator renders against the loop's default cap of 10 (the role record doesn't carry the loop's configured cap)
 
 ## ⚙️ Configuration (`config:` block)
 
@@ -310,7 +342,7 @@ config key table, the `DSH_FEISHU_*` env vars, and the runtime-state
 
 ```bash
 npm run check    # tsc --noEmit
-npm test         # build + node --test (230+ pure-logic unit tests)
+npm test         # build + node --test (600+ pure-logic unit tests)
 ```
 
 ## Boundaries
@@ -338,6 +370,9 @@ npm test         # build + node --test (230+ pure-logic unit tests)
   closed as `unavailable` — never an implicit allow
 - After attaching, session history is not replayed; counters start from attach
   time when a turn is already running
+- Muted (`/mute`, the card's 🔕 屏蔽此会话) or silenced (`/feishu-plugin ask off`)
+  sessions: the plugin merely stops popping cards — prompts and approvals are
+  handled by other plugins/surfaces as usual; nothing is swallowed, nothing stalls
 - Never install ask-router into a **web** profile (the upstream apiproxy does
   not tolerate duplicate provider registrations)
 

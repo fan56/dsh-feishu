@@ -66,6 +66,21 @@ export interface BotState {
    * in-process immediately).
    */
   pairedOperators: readonly string[]
+  /**
+   * Agent sessions muted on this phone (/mute): this plugin stops CLAIMING
+   * their ask/approval requests — every request delegates to the remaining
+   * surfaces via next() instead. Persisted so a mute survives restarts; read
+   * fresh on every gate check (read fresh — a mute must take effect
+   * in-process immediately, like the pairing claims above).
+   */
+  mutedSessions: readonly string[]
+  /**
+   * Ask-card silence (/feishu-plugin ask off): when true this plugin claims NO
+   * ask/approval requests at all — every request delegates to the remaining
+   * surfaces via next(). Global (not per-session, unlike mutedSessions);
+   * persisted so the silence survives restarts.
+   */
+  askSilent: boolean
 }
 
 const DEFAULT_STATE: BotState = {
@@ -75,6 +90,8 @@ const DEFAULT_STATE: BotState = {
   picker: undefined,
   phoneModel: undefined,
   pairedOperators: [],
+  mutedSessions: [],
+  askSilent: false,
 }
 
 /** On-disk shape: native JSON values (versioned for future migrations). */
@@ -205,6 +222,30 @@ function decodePairedOperators(raw: unknown): readonly string[] {
   return parsed.filter((entry): entry is string => typeof entry === 'string' && entry.trim() !== '')
 }
 
+/**
+ * Decode the persisted mute list — the same defensive contract as
+ * decodePairedOperators: a malformed blob (not an array, junk entries, blank
+ * strings) degrades to a filtered list or [] rather than surfacing garbage
+ * into the claim gate. Entries are TRIMMED and deduplicated: a hand-edited
+ * `[" sess-x "]` must still match the bare id that /unmute removes (and
+ * claimsAskSession compares against), and repeated entries must not survive
+ * as mute/unmute residue.
+ */
+function decodeMutedSessions(raw: unknown): readonly string[] {
+  const parsed = typeof raw === 'string' && raw !== ''
+    ? tryParseJson(raw)
+    : Array.isArray(raw) ? raw : undefined
+  if (!Array.isArray(parsed)) return []
+  const out = new Set<string>()
+  for (const entry of parsed) {
+    if (typeof entry !== 'string') continue
+    const trimmed = entry.trim()
+    if (trimmed === '') continue
+    out.add(trimmed)
+  }
+  return [...out]
+}
+
 function fromSection(section: unknown): BotState {
   const value = (section ?? {}) as Partial<Record<keyof BotState, unknown>>
   return {
@@ -213,12 +254,15 @@ function fromSection(section: unknown): BotState {
       : undefined,
     // Absent means the default (on) — only an explicit false turns it off.
     displayThink: value.displayThink !== false,
+    // Absent means the default (cards on) — only an explicit true silences.
+    askSilent: value.askSilent === true,
     lastChatId: typeof value.lastChatId === 'string' && value.lastChatId !== ''
       ? value.lastChatId
       : undefined,
     picker: decodePicker(value.picker),
     phoneModel: decodePhoneModel(value.phoneModel),
     pairedOperators: decodePairedOperators(value.pairedOperators),
+    mutedSessions: decodeMutedSessions(value.mutedSessions),
   }
 }
 
@@ -423,6 +467,29 @@ export class StateStore {
     await this.update({ pairedOperators: [...current, value] })
   }
 
+  /** The persisted mute list, read fresh on every call (same seam shape as getPairedOperators). */
+  getMutedSessions(): readonly string[] {
+    return this.get().mutedSessions
+  }
+
+  /** Mute an agent session (dedup-merge) and persist. Never throws. */
+  async muteSession(sessionId: string): Promise<void> {
+    const value = sessionId.trim()
+    if (value === '') return
+    const current = this.getMutedSessions()
+    if (current.includes(value)) return
+    await this.update({ mutedSessions: [...current, value] })
+  }
+
+  /** Unmute an agent session (remove; absent is a no-op) and persist. Never throws. */
+  async unmuteSession(sessionId: string): Promise<void> {
+    const value = sessionId.trim()
+    if (value === '') return
+    const current = this.getMutedSessions()
+    if (!current.includes(value)) return
+    await this.update({ mutedSessions: current.filter(id => id !== value) })
+  }
+
   /**
    * Initial load: the state file, else one absorption pass over the legacy
    * document. An absorption persists IMMEDIATELY (before any mutation) — the
@@ -486,6 +553,8 @@ export class StateStore {
       picker: value.picker ?? null,
       phoneModel: value.phoneModel ?? null,
       pairedOperators: [...value.pairedOperators],
+      mutedSessions: [...value.mutedSessions],
+      askSilent: value.askSilent,
     }, null, 2)}\n`
     const tmp = `${this.path}.tmp`
     try {

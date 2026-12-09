@@ -23,6 +23,12 @@ export const ASK_SUBMIT_ACTION = 'dsh_feishu_ask_submit'
 /** Submit button name prefix; the question id rides after it. */
 const SUBMIT_NAME_PREFIX = 'dsh_feishu_ask_submit_'
 
+/** Marker written into the 🔕 mute button's `value.action`. */
+export const ASK_MUTE_ACTION = 'dsh_feishu_ask_mute'
+
+/** Mute button name prefix; the question id rides after it. */
+const MUTE_NAME_PREFIX = 'dsh_feishu_ask_mute_'
+
 /** Form control name for question index i. */
 function fieldName(i: number): string {
   return `q_${i}`
@@ -68,6 +74,43 @@ export function parseAskAction(data: unknown): ParsedAskAction | undefined {
   return undefined
 }
 
+/** One recognized 🔕 mute-button payload. */
+export interface ParsedAskMuteAction {
+  readonly questionId: string
+}
+
+/**
+ * Recognize the 🔕 mute action in a `card.action.trigger` payload; undefined
+ * for anything else. Same value-then-name ladder as parseAskAction (and
+ * mutually exclusive with it — a value carrying a DIFFERENT action marker
+ * stops the ladder so neither parser fires on a foreign submit). Defensive —
+ * malformed payloads degrade to undefined, never throw.
+ */
+export function parseAskMuteAction(data: unknown): ParsedAskMuteAction | undefined {
+  if (data === null || typeof data !== 'object') return undefined
+  const action = (data as { action?: unknown }).action
+  if (action === null || typeof action !== 'object') return undefined
+  // Primary: the button's value carries our action marker + question id.
+  const buttonValue = (action as { value?: unknown }).value
+  if (buttonValue !== null && typeof buttonValue === 'object') {
+    const marker = (buttonValue as { action?: unknown }).action
+    const questionId = (buttonValue as { question_id?: unknown }).question_id
+    if (marker === ASK_MUTE_ACTION && typeof questionId === 'string' && questionId !== '') {
+      return { questionId }
+    }
+    // A value carrying a DIFFERENT action means this is not our button —
+    // the name fallback below must not fire on foreign submits.
+    if (typeof marker === 'string') return undefined
+  }
+  // Fallback: the button name (SDK versions may strip value).
+  const name = (action as { name?: unknown }).name
+  if (typeof name === 'string' && name.startsWith(MUTE_NAME_PREFIX)) {
+    const questionId = name.slice(MUTE_NAME_PREFIX.length)
+    if (questionId !== '') return { questionId }
+  }
+  return undefined
+}
+
 /** Outcome of parsing a submitted form against the asked questions. */
 export type AskParseResult =
   | { readonly kind: 'answers'; readonly answers: AskUserQuestionAnswerItem[] }
@@ -105,6 +148,44 @@ export function parseAskFormValue(
 }
 
 // ------------------------------------------------------------------ cards --
+
+/**
+ * The ask form container shared by the live and muted-prompt cards: every
+ * question's label + control, the single submit button, and the question id
+ * riding in BOTH the button's `name` and `value`.
+ */
+function askForm(questions: readonly AskUserQuestionItem[], questionId: string): Record<string, unknown> {
+  const elements: Array<Record<string, unknown>> = []
+  questions.forEach((question, i) => {
+    if (i > 0) elements.push({ tag: 'hr' })
+    if (question.header !== undefined && question.header !== '') {
+      elements.push({ tag: 'markdown', content: `**${question.header}**` })
+    }
+    elements.push({ tag: 'markdown', content: question.question })
+    if (question.detail !== undefined && question.detail !== '') {
+      elements.push({ tag: 'markdown', content: question.detail, text_size: 'notation' })
+    }
+    elements.push(controlFor(question, i))
+    const descriptions = (question.options ?? [])
+      .filter(option => option.description !== undefined && option.description !== '')
+      .map(option => `- **${option.label}**: ${option.description}`)
+    if (descriptions.length > 0) {
+      elements.push({ tag: 'markdown', content: descriptions.join('\n'), text_size: 'notation' })
+    }
+  })
+  elements.push({ tag: 'hr' })
+  elements.push({
+    tag: 'button',
+    name: `${SUBMIT_NAME_PREFIX}${questionId}`,
+    // value MUST exist: the Feishu client rejects value-less interactive
+    // components with 200340 and the callback is never delivered.
+    value: { action: ASK_SUBMIT_ACTION, question_id: questionId },
+    text: { tag: 'plain_text', content: '📮 提交' },
+    type: 'primary',
+    form_action_type: 'submit',
+  })
+  return { tag: 'form', name: 'dsh_feishu_ask_form', elements }
+}
 
 /** Interactive control for one question (value-less; form collects on submit). */
 function controlFor(question: AskUserQuestionItem, i: number): Record<string, unknown> {
@@ -144,47 +225,70 @@ function answerText(question: AskUserQuestionItem, answer: AskUserQuestionAnswer
 
 /**
  * The interactive ask card (blue, 待回答): one form container holding every
- * question's label + control and the single primary submit button.
+ * question's label + control and the single primary submit button, plus a
+ * 🔕 屏蔽此会话 side button (OUTSIDE the form — a plain card button, its
+ * callback fires immediately with its `value`).
+ *
+ * `sourceLabel` (optional) names the asking agent session in the subtitle
+ * (`dsh · 会话 <sourceLabel> · 共 N 个问题`); omitted → the legacy subtitle
+ * stays byte-identical.
  */
-export function buildAskCard(questions: readonly AskUserQuestionItem[], questionId: string): Schema2Card {
-  const elements: Array<Record<string, unknown>> = []
-  questions.forEach((question, i) => {
-    if (i > 0) elements.push({ tag: 'hr' })
-    if (question.header !== undefined && question.header !== '') {
-      elements.push({ tag: 'markdown', content: `**${question.header}**` })
-    }
-    elements.push({ tag: 'markdown', content: question.question })
-    if (question.detail !== undefined && question.detail !== '') {
-      elements.push({ tag: 'markdown', content: question.detail, text_size: 'notation' })
-    }
-    elements.push(controlFor(question, i))
-    const descriptions = (question.options ?? [])
-      .filter(option => option.description !== undefined && option.description !== '')
-      .map(option => `- **${option.label}**: ${option.description}`)
-    if (descriptions.length > 0) {
-      elements.push({ tag: 'markdown', content: descriptions.join('\n'), text_size: 'notation' })
-    }
-  })
-  elements.push({ tag: 'hr' })
-  elements.push({
-    tag: 'button',
-    name: `${SUBMIT_NAME_PREFIX}${questionId}`,
-    // value MUST exist: the Feishu client rejects value-less interactive
-    // components with 200340 and the callback is never delivered.
-    value: { action: ASK_SUBMIT_ACTION, question_id: questionId },
-    text: { tag: 'plain_text', content: '📮 提交' },
-    type: 'primary',
-    form_action_type: 'submit',
-  })
+export function buildAskCard(questions: readonly AskUserQuestionItem[], questionId: string, sourceLabel?: string): Schema2Card {
   return {
     schema: '2.0',
     config: { width_mode: 'fill' },
     header: {
       title: { tag: 'plain_text', content: '🙋 需要你的确认' },
-      subtitle: { tag: 'plain_text', content: `dsh · 共 ${questions.length} 个问题` },
+      subtitle: {
+        tag: 'plain_text',
+        content: sourceLabel === undefined || sourceLabel === ''
+          ? `dsh · 共 ${questions.length} 个问题`
+          : `dsh · 会话 ${sourceLabel} · 共 ${questions.length} 个问题`,
+      },
       template: 'blue',
     },
-    body: { elements: [{ tag: 'form', name: 'dsh_feishu_ask_form', elements }] },
+    body: {
+      elements: [
+        askForm(questions, questionId),
+        {
+          tag: 'button',
+          name: `${MUTE_NAME_PREFIX}${questionId}`,
+          // value MUST exist: value-less interactive components are rejected
+          // client-side with 200340 and the callback is never delivered.
+          value: { action: ASK_MUTE_ACTION, question_id: questionId },
+          text: { tag: 'plain_text', content: '🔕 屏蔽此会话' },
+          type: 'default',
+        },
+      ],
+    },
+  }
+}
+
+/**
+ * The ask card AFTER the operator tapped 🔕 屏蔽此会话: grey header + a
+ * notice line naming the muted session. The FORM STAYS INTACT and
+ * submittable — muting only affects FUTURE asks, the pending question must
+ * remain answerable right here; only the mute side button is gone (a second
+ * tap must not re-patch — the entry's muted flag double-guards in bot.ts).
+ */
+export function buildAskMutedNotice(questions: readonly AskUserQuestionItem[], questionId: string, sessionLabel: string): Schema2Card {
+  return {
+    schema: '2.0',
+    config: { width_mode: 'fill' },
+    header: {
+      title: { tag: 'plain_text', content: '🔕 已屏蔽此会话' },
+      subtitle: { tag: 'plain_text', content: `dsh · 会话 ${sessionLabel} · 本卡仍可提交` },
+      template: 'grey',
+    },
+    body: {
+      elements: [
+        {
+          tag: 'markdown',
+          content: `已屏蔽会话 **${sessionLabel}**：其后续提问不再发到手机（/unmute 恢复）。本卡的回答仍然有效，可直接提交。`,
+        },
+        askForm(questions, questionId),
+      ],
+    },
   }
 }
 

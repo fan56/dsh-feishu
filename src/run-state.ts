@@ -18,11 +18,32 @@
  * event degrades to a no-op, never a crashed bridge.
  */
 
-import type { SessionEvent } from './dsh-events.ts'
+import type { OrchestratorRoleRecordData, SessionEvent } from './dsh-events.ts'
+import { ORCHESTRATOR_ROLE_RECORD } from './dsh-events.ts'
 import { clipLine, foldLine, lastNonBlankLine, textOfContent, truncateBody } from './text.ts'
 
 /** Cap on remembered settled-tool rows (the card shows the last few). */
 export const TOOL_HISTORY_CAP = 8
+
+/**
+ * Display denominator for the Review badge — dsh-orchestrator's configured
+ * maxReviewRounds is not carried in the role record (the phone does not read
+ * the orchestrator's config), so the review badge renders N against the
+ * default cap of 10 (the plugin's documented default, hard cap 20).
+ */
+export const ORCHESTRATOR_MAX_REVIEW_ROUNDS = 10
+
+/** One observed dsh-orchestrator role state (live while the loop runs). */
+export interface OrchestratorState {
+  /** 'planner' | 'executor' — never null here; a null record CLEARS this field. */
+  role: 'planner' | 'executor'
+  /** The transition reason (activate / handoff / review / done / ...). */
+  reason: string
+  /** Full plan markdown the executor carries; undefined while none. */
+  plan: string | undefined
+  /** Handoff round of the current plan. */
+  reviewRound: number
+}
 
 /** Cap on the raw reasoning buffer (tail extraction only). */
 const REASONING_CAP = 8192
@@ -117,6 +138,14 @@ export interface RunState {
   toolDetail: ToolDetail
   /** Latest todo/write snapshot; cleared on turn/start (TUI semantics). */
   todo: readonly { content: string; status: string }[] | undefined
+  /**
+   * Latest dsh-orchestrator role state, folded from the loop's
+   * `plugin:dsh-orchestrator/role` records (whole-value replace — the last
+   * record wins; role:null or an off/done record clears it). undefined when
+   * the session never ran the loop. The card renders the role badge and the
+   * executor's plan todos from it.
+   */
+  orchestrator: OrchestratorState | undefined
   /** Tracked subagent children keyed by child session id. */
   subagents: Map<string, SubagentRow>
   /** `${runId}:${seq}` → childId pairing for tool-workflow/agent-end. */
@@ -180,6 +209,7 @@ export function initialRunState(toolDetail: ToolDetail = 'off'): RunState {
     toolHistory: [],
     toolDetail,
     todo: undefined,
+    orchestrator: undefined,
     subagents: new Map(),
     runSeqToChild: new Map(),
     retries: 0,
@@ -414,10 +444,124 @@ function outputTokensOf(data: unknown): number | undefined {
 }
 
 /**
+ * Structural read of one `plugin:dsh-orchestrator/role` payload. The record
+ * is the ORCHESTRATOR's own state write (whole-value replace, last wins) —
+ * a malformed payload (never expected; the writer schema-validates) degrades
+ * to undefined and the fold is a no-op, never a throw. `role` must be
+ * 'planner' | 'executor' | null to count as a real record; anything else is
+ * treated as junk so a format drift cannot wedge the card in a half state.
+ */
+function orchestratorRecordOf(data: unknown): OrchestratorRoleRecordData | undefined {
+  if (data === null || typeof data !== 'object' || Array.isArray(data)) return undefined
+  const record = data as OrchestratorRoleRecordData
+  if (record.role !== 'planner' && record.role !== 'executor' && record.role !== null) return undefined
+  return record
+}
+
+/**
+ * Fold one `plugin:dsh-orchestrator/role` record into the orchestrator view:
+ * role:null (or off/done/model-changed on null) clears the state; a real
+ * role replaces the whole value — plan, reason and round all come from THIS
+ * record, so a stale plan can never leak into a new activation. A malformed
+ * payload (the structural read degrades it to undefined) is a strict NO-OP —
+ * format drift must never clear a live orchestrator view.
+ */
+function foldOrchestratorRecord(state: RunState, data: unknown): void {
+  const record = orchestratorRecordOf(data)
+  // Malformed payload — keep whatever state is already folded (no-op).
+  if (record === undefined) return
+  // The decoder only passes a real role (planner/executor/null), but the
+  // structural type keeps `role?` optional — guard both absent shapes here.
+  if (record.role === null || record.role === undefined) {
+    state.orchestrator = undefined
+    return
+  }
+  const role = record.role
+  if (record.reason === 'off' || record.reason === 'done' || record.reason === 'model-changed') {
+    state.orchestrator = undefined
+    return
+  }
+  state.orchestrator = {
+    role,
+    reason: typeof record.reason === 'string' ? record.reason : '',
+    plan: typeof record.plan === 'string' && record.plan !== '' ? record.plan : undefined,
+    reviewRound: typeof record.reviewRound === 'number' && Number.isFinite(record.reviewRound)
+      ? Math.max(0, Math.trunc(record.reviewRound))
+      : 0,
+  }
+}
+
+/**
+ * Executor plan todos derived from the orchestrator's plan markdown — the
+ * same shape `todo/write` folds into `state.todo`, parsed from the `## Steps`
+ * (or `## 执行步骤`) numbered list exactly like dsh-orchestrator's own
+ * projection (`planTodosOf`): fence-aware, other headings close the section,
+ * items renumber in document order (planners write `0.` or gapped lists).
+ * Empty when the plan carries no parseable steps.
+ */
+export function planTodosOf(plan: string | undefined | null): readonly { content: string; status: string }[] {
+  if (plan === undefined || plan === null || plan === '') return []
+  const out: { content: string; status: string }[] = []
+  let inSteps = false
+  let fenced = false
+  for (const line of plan.split('\n')) {
+    if (/^\s*(?:```|~~~)/.test(line)) { fenced = !fenced; continue }
+    if (fenced) continue
+    if (/^#{2,3}\s+(?:steps\b|.*步骤)/i.test(line)) { inSteps = true; continue }
+    // Any real heading closes the section — including a level-1 `# 附录`
+    // trailing the plan (planners do append notes at H1); only #### and
+    // deeper stay inside as list-adjacent markup noise.
+    if (inSteps && /^#{1,3}\s/.test(line)) { inSteps = false; continue }
+    if (!inSteps) continue
+    const match = /^(\d+)[.)]\s+(.+)$/.exec(line)
+    if (match) out.push({ content: match[2]!.trim(), status: 'pending' })
+  }
+  return out
+}
+
+/**
+ * The todo list the card renders: the orchestrator's executor plan todos
+ * take PRIORITY (the loop's plan IS the work breakdown while it runs); a
+ * plain todo/write snapshot renders only when no plan todos exist. Executor
+ * progress rides the live todo/write events — once a non-empty snapshot
+ * exists it IS the rendered list (the orchestrator projection overlays plan
+ * progress by position the same way, and a restructured list simply counts
+ * differently); an absent/empty snapshot falls back to the plan list.
+ */
+export function cardTodos(state: RunState): readonly { content: string; status: string }[] | undefined {
+  const orch = state.orchestrator
+  if (orch !== undefined && orch.role === 'executor') {
+    const planned = planTodosOf(orch.plan)
+    if (planned.length > 0) {
+      // The live todo/write snapshot wins whenever it is non-empty: a
+      // same-count snapshot IS the executor ticking the plan list (the
+      // orchestrator projection overlays by position the same way), and a
+      // different count means the executor restructured the list — either
+      // way the executor's live view is authoritative. Only an absent or
+      // empty snapshot (nothing written yet, or cleared on turn/start)
+      // falls back to the full-pending plan list.
+      if (state.todo !== undefined && state.todo.length > 0) return state.todo
+      return planned
+    }
+  }
+  return state.todo
+}
+
+/**
  * Fold one event of the BOUND session into the state. Mutates `state` in
  * place for O(1) cost; returns it for chaining.
  */
 export function foldBoundEvent(state: RunState, event: SessionEvent): RunState {
+  // Plugin records ride the firehose outside the SessionEventMap switch —
+  // the orchestrator role record (and its phase-seal sibling, which needs no
+  // fold here) is matched by TYPE string before the core cases, exactly the
+  // same structural-read discipline the other foreign events follow. The
+  // type system cannot see `plugin:*` members (deliberately: they are not
+  // SessionEventMap keys), hence the string cast.
+  if (String(event.type) === ORCHESTRATOR_ROLE_RECORD) {
+    foldOrchestratorRecord(state, (event as { data?: unknown }).data)
+    return state
+  }
   switch (event.type) {
     case 'turn/start':
       beginTurn(state, event.time)
@@ -769,6 +913,13 @@ export interface RouteBackfill {
   readonly cacheReadTokens: number
   readonly cacheWriteTokens: number
   readonly cacheHitRate: number | undefined
+  /**
+   * Raw payload of the LAST VALID `plugin:dsh-orchestrator/role` record in
+   * the log (undefined when the log carries none). A mid-run bind reset the
+   * run view, so this is what restores the orchestrator badge / plan todos /
+   * /status row without waiting for the next role switch.
+   */
+  readonly orchestratorRecord: unknown
 }
 
 /**
@@ -785,7 +936,17 @@ export function backfillRouteFromLog(events: readonly SessionEvent[]): RouteBack
   let cacheRead = 0
   let cacheWrite = 0
   let cacheHitRate: number | undefined
+  let orchestratorRecord: unknown
   for (const event of events) {
+    // Plugin records ride outside the SessionEventMap switch — the role
+    // record is matched by TYPE string before the core cases, exactly like
+    // the live fold. Only VALID records are kept: replaying the log with the
+    // live fold semantics means the last valid record wins and a malformed
+    // trailing record stays a no-op (it must never clear an earlier state).
+    if (String(event.type) === ORCHESTRATOR_ROLE_RECORD) {
+      if (orchestratorRecordOf(event.data) !== undefined) orchestratorRecord = event.data
+      continue
+    }
     switch (event.type) {
       case 'request/header': {
         const config = headerConfigOf(event.data)
@@ -815,14 +976,18 @@ export function backfillRouteFromLog(events: readonly SessionEvent[]): RouteBack
         break
     }
   }
-  return { provider, model, reasoningEffort, contextWindow, lastUsageTokens, cacheInputTokens: cacheInput, cacheReadTokens: cacheRead, cacheWriteTokens: cacheWrite, cacheHitRate }
+  return { provider, model, reasoningEffort, contextWindow, lastUsageTokens, cacheInputTokens: cacheInput, cacheReadTokens: cacheRead, cacheWriteTokens: cacheWrite, cacheHitRate, orchestratorRecord }
 }
 
 /**
  * Apply route backfill onto the run state. Route display fields only fill
  * holes (a live event is never overwritten); the cache totals are
  * ASSIGNED — the scan is authoritative for everything appended so far, and
- * live folds continue from its boundary without double counting.
+ * live folds continue from its boundary without double counting. The
+ * orchestrator record folds through the SAME foldOrchestratorRecord the live
+ * firehose uses (whole-value replace, off/done clear, malformed no-op): the
+ * scan is the authority for everything appended so far, and every current
+ * call path runs it right after a resetRunView cleared the view.
  */
 export function applyRouteBackfill(state: RunState, backfill: RouteBackfill): void {
   if (state.provider === undefined && backfill.provider !== undefined) state.provider = backfill.provider
@@ -834,6 +999,7 @@ export function applyRouteBackfill(state: RunState, backfill: RouteBackfill): vo
   state.cacheReadTokens = backfill.cacheReadTokens
   state.cacheWriteTokens = backfill.cacheWriteTokens
   state.cacheHitRate = backfill.cacheHitRate
+  if (backfill.orchestratorRecord !== undefined) foldOrchestratorRecord(state, backfill.orchestratorRecord)
 }
 
 // --------------------------------------------------- child-log backfill --

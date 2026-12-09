@@ -130,3 +130,118 @@ test('without an injected logger the store still picks the plugin context logger
   assert.equal(logger.lines.info.length, 1)
   assert.match(logger.lines.info[0], /absorbed legacy settings state/)
 })
+
+// ------------------------------------------------------------ mutedSessions --
+
+test('muteSession/unmuteSession round-trip in memory and on disk (dedup, no-op remove)', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-feishu-state-'))
+  const path = join(dir, 'dsh-feishu-state.json')
+  const store = new StateStore({ inject() {} }, { path })
+  await store.ready()
+  assert.deepEqual(store.get().mutedSessions, [])
+
+  await store.muteSession('sess-aaaa')
+  await store.muteSession('sess-bbbb')
+  await store.muteSession('sess-aaaa') // dedup — no second entry
+  assert.deepEqual(store.get().mutedSessions, ['sess-aaaa', 'sess-bbbb'])
+  let onDisk = JSON.parse(await readFile(path, 'utf8'))
+  assert.deepEqual(onDisk.mutedSessions, ['sess-aaaa', 'sess-bbbb'])
+
+  await store.unmuteSession('sess-aaaa')
+  assert.deepEqual(store.getMutedSessions(), ['sess-bbbb'])
+  onDisk = JSON.parse(await readFile(path, 'utf8'))
+  assert.deepEqual(onDisk.mutedSessions, ['sess-bbbb'])
+
+  // Absent id and blank ids are no-ops (never write a garbage list).
+  await store.unmuteSession('sess-absent')
+  await store.muteSession('   ')
+  assert.deepEqual(store.get().mutedSessions, ['sess-bbbb'])
+})
+
+test('a muted list survives a reload, and a corrupt list decodes defensively without throwing', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-feishu-state-'))
+  const path = join(dir, 'dsh-feishu-state.json')
+  // A hand-mangled list: bad JSON string, junk entries and blanks — every
+  // bad item is DROPPED, the good ones survive; non-array shapes degrade to [].
+  for (const [raw, expected] of [
+    ['"not json at all', []],
+    ['{"no":"array"}', []],
+    ['[42, null, "", "  ", "sess-good", {}]', ['sess-good']],
+    ['["a","b"]', ['a', 'b']],
+  ]) {
+    await writeFile(path, `${JSON.stringify({ version: 1, mutedSessions: raw })}\n`, 'utf8')
+    const store = new StateStore({ inject() {} }, { path })
+    await store.ready()
+    assert.deepEqual(store.get().mutedSessions, expected, `raw=${raw}`)
+  }
+})
+
+test('mutedSessions decoding: NATIVE non-array JSON values degrade to [] and a real dirty array keeps only clean strings', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-feishu-state-'))
+  const path = join(dir, 'dsh-feishu-state.json')
+  // The stored value itself is null / a number / an object — not a
+  // string-encoded JSON document and not an array. No parse attempt, no
+  // throw: every shape degrades to the empty list.
+  for (const [raw, expected] of [
+    [null, []],
+    [123, []],
+    [{ session: 'sess-x' }, []],
+    [[42, null, '', '   ', 'sess-good', {}, ['nested']], ['sess-good']],
+  ]) {
+    await writeFile(path, `${JSON.stringify({ version: 1, mutedSessions: raw })}\n`, 'utf8')
+    const store = new StateStore({ inject() {} }, { path })
+    await store.ready()
+    assert.deepEqual(store.get().mutedSessions, expected, `raw=${JSON.stringify(raw)}`)
+  }
+  // Control: a clean native array round-trips untouched.
+  await writeFile(path, `${JSON.stringify({ version: 1, mutedSessions: ['a', 'b'] })}\n`, 'utf8')
+  const store = new StateStore({ inject() {} }, { path })
+  await store.ready()
+  assert.deepEqual(store.get().mutedSessions, ['a', 'b'])
+})
+
+test('mutedSessions decoding trims whitespace entries and dedupes — /unmute can actually remove a padded residue', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-feishu-state-'))
+  const path = join(dir, 'dsh-feishu-state.json')
+  await writeFile(path, `${JSON.stringify({ version: 1, mutedSessions: ['  sess-a  ', 'sess-a', '\tsess-b\n', '   ', 'sess-b'] })}\n`, 'utf8')
+  const store = new StateStore({ inject() {} }, { path })
+  await store.ready()
+  // Trimmed, deduped, blanks dropped — in first-appearance order.
+  assert.deepEqual(store.get().mutedSessions, ['sess-a', 'sess-b'])
+
+  // Regression: a whitespace-padded residue must be removable by /unmute's
+  // bare id (unmuteSession trims its argument; the decoded list must match).
+  await store.unmuteSession('sess-a')
+  assert.deepEqual(store.get().mutedSessions, ['sess-b'])
+  const onDisk = JSON.parse(await readFile(path, 'utf8'))
+  assert.deepEqual(onDisk.mutedSessions, ['sess-b'])
+})
+
+// --------------------------------------------------------------- askSilent --
+
+test('askSilent defaults to false, round-trips update+persist, and an absent key decodes to false', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-feishu-state-'))
+  const path = join(dir, 'dsh-feishu-state.json')
+  const store = new StateStore({ inject() {} }, { path })
+  await store.ready()
+  assert.equal(store.get().askSilent, false, 'the default is cards ON (not silent)')
+
+  await store.update({ askSilent: true })
+  assert.equal(store.get().askSilent, true)
+  const onDisk = JSON.parse(await readFile(path, 'utf8'))
+  assert.equal(onDisk.askSilent, true, 'the persisted payload carries askSilent')
+
+  // The explicit true survives a restart (reload from the same file).
+  const reloaded = new StateStore({ inject() {} }, { path })
+  await reloaded.ready()
+  assert.equal(reloaded.get().askSilent, true)
+
+  // A pre-askSilent state file (key absent) decodes to the default false
+  // without throwing — absent-means-default, like displayThink.
+  const legacyPath = join(dir, 'legacy-state.json')
+  await writeFile(legacyPath, `${JSON.stringify({ version: 1, boundSessionId: 'sess-x' })}\n`, 'utf8')
+  const legacyStore = new StateStore({ inject() {} }, { path: legacyPath })
+  await legacyStore.ready()
+  assert.equal(legacyStore.get().askSilent, false)
+  assert.equal(legacyStore.get().boundSessionId, 'sess-x')
+})
