@@ -3,6 +3,17 @@
 All notable changes to dsh-feishu are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.21.1] - 2026-12-10
+
+### Fixed
+- **The final-answer card is no longer blank when the last round lands no text.** `settleRound` clears `lastRoundText` after every assistant/message, so a turn/end after a pure-tool round used to ship the final card with an empty body. `finalReplyText()` now falls back to the last non-empty settled reply (`roundReplies`), and the send-failure degradation path uses the same text — the verbatim answer reaches the phone either way.
+- **Live think/tool activity is pinned to the bottom of the card.** The status line comes first, then the settled round/subagent/Todo panels, then the one-line activity block (🤔 thinking / 🔧 tool / streaming / errors), then the footer — the settled history no longer jumps up and down on every 5s beat as the activity line changes.
+- **One accumulating card now carries at most 10 settled rounds.** On the 10th settlement the live card freezes grey in place (its history stays readable by scrolling back) and is forgotten; the next settlement opens a fresh card whose rounds renumber from Round 1. Turn-level counters survive the rotation.
+- **A settled ask on the bound session also rotates the card.** Phone submit, answer-on-other-surface takeover, and abort all freeze the live card and let the answer's continuation land on a fresh card. Asks from other sessions never trigger rotation.
+
+### Tests
+- 651 unit tests pass (new: rotation cap / ask-settlement rotation / final-card fallback guards); clean typecheck and real-dsh boot smoke.
+
 ## [0.21.0] - 2026-12-09
 
 ### Changed

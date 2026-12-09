@@ -7,6 +7,7 @@ import {
   parseModelProviderAction,
   parseModelSubmitAction,
 } from '../lib/model-card.js'
+import { foldBoundEvent } from '../lib/run-state.js'
 
 /** Minimal FeishuBot with faked deps; private internals are driven directly. */
 function makeBot(lark, clock) {
@@ -209,6 +210,37 @@ test('a lost final card (patch + sends fail) degrades the reply verbatim', async
   assert.equal(sends[2].body.elements[0].content, 'y'.repeat(100))
   assert.equal(sends[3].body.elements[0].content, 'y'.repeat(20))
   assert.equal(bot.cardMessageId, undefined)
+})
+
+test('real chain: folded assistant/message → settleRound → turn/end → finalizeTurn carries the final reply', async () => {
+  const patches = []
+  const sends = []
+  const bot = roundBot({
+    async sendCard(_chatId, card) { sends.push(card); return `m${sends.length + 1}` },
+    async patchCard(id, card) { patches.push({ id, card }); return true },
+  })
+  // Drive the state the way onSessionEvent does: fold the events, run the
+  // chained settle after the assistant message, then finalize at turn/end.
+  // (Setting lastRoundText directly bypasses settleRound's beginRound clear
+  // and hides the empty-final-card bug.)
+  const ev = (type, data, time, seq) => ({ type, data, time, seq })
+  foldBoundEvent(bot.runState, ev('turn/start', { turn: 1 }, 1000, 1))
+  foldBoundEvent(bot.runState, ev('user/message', {
+    source: { kind: 'user' },
+    content: [{ type: 'text', text: 'what is the answer?' }],
+  }, 1010, 2))
+  bot.cardMessageId = 'm0'
+  foldBoundEvent(bot.runState, ev('assistant/message', {
+    message: { content: [{ type: 'text', text: 'the real final answer' }] },
+  }, 2000, 3))
+  await bot.settleRound()
+  foldBoundEvent(bot.runState, ev('turn/end', { turn: 1, reason: { kind: 'completed' } }, 3000, 4))
+  await bot.finalizeTurn()
+  assert.equal(sends.length, 1)
+  assert.equal(sends[0].header.title.content, '✅ 完成')
+  const finalContent = sends[0].body.elements[0].content
+  assert.ok(finalContent.includes('the real final answer'), `final card must carry the reply, got: ${finalContent}`)
+  assert.ok(!finalContent.includes('本轮没有文字回复'), `final card must not claim no reply, got: ${finalContent}`)
 })
 
 test('handlePrompt steers into the running turn, follows up when idle', async () => {
@@ -1810,4 +1842,79 @@ test('a stored binding attaches when its session becomes live after startup', as
   await new Promise(resolve => setImmediate(resolve))
   assert.deepEqual(binds, ['stored-1'])
   assert.equal(boundId, 'stored-1')
+})
+
+test('rotation: the 10th settle freezes the card grey and the 11th opens a fresh card numbered from Round 1', async () => {
+  const patches = []
+  const sends = []
+  const bot = roundBot({
+    async sendCard(_chatId, card) { sends.push(card); return `m${sends.length + 1}` },
+    async patchCard(id, card) { patches.push({ id, card }); return true },
+  })
+  bot.runState.running = true
+  bot.runState.userPrompt = 'long turn'
+  bot.cardMessageId = 'm0'
+  for (let i = 1; i <= 10; i++) {
+    bot.runState.lastRoundText = `round ${i} answer`
+    bot.runState.roundReplies = [...bot.runState.roundReplies, { round: i, text: `round ${i} answer`, durationMs: 100 }]
+    await bot.settleRound()
+    if (i < 10) assert.equal(bot.cardMessageId, 'm0')
+  }
+  const grey = patches.filter(p => p.card.header.template === 'grey')
+  assert.equal(grey.length, 1)
+  assert.equal(grey[0].id, 'm0')
+  assert.equal(bot.cardMessageId, undefined)
+  assert.equal(sends.length, 0)
+  bot.runState.lastRoundText = 'round 11 answer'
+  bot.runState.roundReplies = [{ round: 1, text: 'round 11 answer', durationMs: 100 }]
+  await bot.settleRound()
+  assert.equal(sends.length, 1)
+  assert.equal(sends[0].header.title.content, 'long turn')
+  assert.match(sends[0].body.elements[0].content, /^\*\*Round 1\*\*/)
+  const fresh = JSON.stringify(sends[0])
+  assert.ok(!fresh.includes('round 1 answer'), 'old panels must not carry over')
+  assert.ok(fresh.includes('round 11 answer'))
+})
+
+test('ask settlement on the bound session freezes the live card and restarts numbering', async () => {
+  const patches = []
+  const sends = []
+  const bot = roundBot({
+    async sendCard(_chatId, card) { sends.push(card); return `m${sends.length + 1}` },
+    async patchCard(id, card) { patches.push({ id, card }); return true },
+  })
+  bot.runState.running = true
+  bot.runState.rounds = 3
+  bot.runState.userPrompt = 'continue the work'
+  bot.runState.roundReplies = [{ round: 1, text: 'a' }, { round: 2, text: 'b' }, { round: 3, text: 'c' }]
+  bot.cardMessageId = 'm0'
+  await bot.rotateCard()
+  assert.equal(patches.length, 1)
+  assert.equal(patches[0].id, 'm0')
+  assert.equal(patches[0].card.header.template, 'grey')
+  assert.equal(bot.cardMessageId, undefined)
+  assert.equal(bot.runState.roundReplies.length, 0)
+  assert.equal(bot.runState.turnRoundBase, 3)
+  assert.equal(bot.runState.cardRounds, 0)
+  assert.equal(sends.length, 0)
+})
+
+test('ask settlement never rotates when no turn is running, no card is live, or the ask is foreign', async () => {
+  const patches = []
+  const sends = []
+  const bot = roundBot({
+    async sendCard(_chatId, card) { sends.push(card); return `m${sends.length + 1}` },
+    async patchCard(id, card) { patches.push({ id, card }); return true },
+  })
+  bot.runState.running = false
+  bot.cardMessageId = 'm0'
+  bot.rotateOnAskSettle({ sessionId: 's1' })
+  bot.runState.running = true
+  bot.cardMessageId = undefined
+  bot.rotateOnAskSettle({ sessionId: 's1' })
+  bot.cardMessageId = 'm0'
+  bot.rotateOnAskSettle({ sessionId: 'other-session' })
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(patches.length, 0)
+  assert.equal(sends.length, 0)
 })
