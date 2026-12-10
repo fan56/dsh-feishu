@@ -3,6 +3,15 @@
 All notable changes to dsh-feishu are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.21.2] - 2026-12-10
+
+### Changed
+- **Every round now owns a panel on the accumulating card, and round numbers stay continuous across cards.** Round panels keep the TURN-level number, so the 11th round lands on card 2 as Round 11 (no restart at Round 1); the subtitle shows `· 卡 2` after a rotation. A pure-tool round with no text now gets a panel too — its header lists the tool names and expanding it shows `🔧 name · ✔/✘ 时长` for that round, so no round silently disappears from the record. Exactly the latest settled round ships expanded (the conclusion is readable without a tap); older rounds fold back. While a round is in flight its collapsed `（生成中）` placeholder sits at the end of the panel list.
+- **Asks still rotate the card, but no longer restart numbering.** A settled ask on the bound session freezes the live card and continues the same turn on a fresh card with the next round number. A rotation (at 10 rounds or on an ask) never ends the session — the turn keeps running and `turnEndReason` stays unset.
+
+### Tests
+- 652 unit tests pass (rotation/continuity, empty-round tool panel, latest-expanded and in-flight-placeholder guards added); clean typecheck and real-dsh boot smoke.
+
 ## [0.21.1] - 2026-12-10
 
 ### Fixed
