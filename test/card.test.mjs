@@ -285,6 +285,42 @@ test('frozen process card: grey header, end phrase title, no action button, pane
   assert.ok(!card.body.elements.some(el => el.tag === 'button'))
 })
 
+test('archived card (mid-turn rotation): grey, 已归档 title, round-range status, no placeholder/activity/button, no end phrase', () => {
+  // The turn is STILL RUNNING when an old card is archived — it must read as a
+  // read-only record, never as an ended turn and never as a running one.
+  const state = repliedState(10, { text: i => `reply ${i}` })
+  const ctx = { sessionLabel: 'x', displayThink: false, now: 5000, actions: { stop: true }, archivedTo: 2 }
+  const card = buildStatusCard(state, ctx).card
+  assert.equal(card.header.template, 'grey')
+  assert.equal(card.header.title.content, '📎 已归档 · 续见卡 2')
+  assert.equal(card.body.elements[0].content, '**Round 1–10**')
+  assert.equal(panels(card).length, 10, 'every settled round keeps its panel')
+  const json = JSON.stringify(card)
+  assert.ok(!json.includes('已结束'), 'an archived card never claims the turn ended')
+  assert.ok(!json.includes('（生成中）'), 'an archived card carries no in-flight placeholder')
+  assert.ok(!json.includes('processing') && !json.includes('⏳'), 'an archived card carries no live activity')
+  assert.ok(!card.body.elements.some(el => el.tag === 'button'), 'an archived card is read-only')
+  // The live build of the SAME state still shows the running phase + placeholder.
+  const live = buildStatusCard(state, { ...ctx, archivedTo: undefined }).card
+  assert.equal(live.header.template, 'blue')
+  assert.match(live.body.elements[0].content, /^\*\*Round 11\*\* · /)
+  assert.ok(JSON.stringify(live).includes('（生成中）'))
+})
+
+test('archived card status: a single-round card states one round; an empty card states none', () => {
+  const single = repliedState(1)
+  const one = buildStatusCard(single, { sessionLabel: 'x', displayThink: false, now: 3000, archivedTo: 2 }).card
+  assert.equal(one.header.title.content, '📎 已归档 · 续见卡 2')
+  assert.equal(one.body.elements[0].content, '**Round 1**')
+  // Archived before any round settled on it: no range line, and no live
+  // status line leaks in either.
+  const empty = initialRunState()
+  foldBoundEvent(empty, event('turn/start', { turn: 1 }, 1000, 1))
+  const none = buildStatusCard(empty, { sessionLabel: 'x', displayThink: false, now: 2000, archivedTo: 2 }).card
+  assert.ok(!none.body.elements.some(el => el.tag === 'markdown' && /^\*\*Round/.test(el.content)), `no round status line, got: ${JSON.stringify(none.body.elements)}`)
+  assert.ok(!JSON.stringify(none).includes('（生成中）'))
+})
+
 test('template colors follow the end reason: green / red / grey', () => {
   const ctx = { sessionLabel: 'x', displayThink: false, now: 4000 }
   for (const [reason, template] of [['completed', 'green'], ['error', 'red'], ['aborted', 'red']]) {

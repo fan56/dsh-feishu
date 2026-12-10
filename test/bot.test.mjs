@@ -1844,12 +1844,12 @@ test('a stored binding attaches when its session becomes live after startup', as
   assert.equal(boundId, 'stored-1')
 })
 
-test('rotation: the 10th settle freezes the card grey and the 11th continues at Round 11 on a fresh card — turn stays running', async () => {
-  const patches = []
+test('rotation: the 10th settle opens the NEW card first (continuing at Round 11), then archives the old one grey — turn stays running', async () => {
+  const ops = []
   const sends = []
   const bot = roundBot({
-    async sendCard(_chatId, card) { sends.push(card); return `m${sends.length + 1}` },
-    async patchCard(id, card) { patches.push({ id, card }); return true },
+    async sendCard(_chatId, card) { sends.push(card); ops.push({ i: ops.length + 1, kind: 'send', card }); return `m${ops.length}` },
+    async patchCard(id, card) { ops.push({ i: ops.length + 1, kind: 'patch', id, card }); return true },
   })
   bot.runState.running = true
   bot.runState.userPrompt = 'long turn'
@@ -1861,38 +1861,144 @@ test('rotation: the 10th settle freezes the card grey and the 11th continues at 
     await bot.settleRound()
     if (i < 10) assert.equal(bot.cardMessageId, 'm0')
   }
-  const grey = patches.filter(p => p.card.header.template === 'grey')
-  assert.equal(grey.length, 1)
-  assert.equal(grey[0].id, 'm0')
-  assert.equal(bot.cardMessageId, undefined)
-  assert.equal(sends.length, 0)
+  // The new card is LIVE right after the 10th settle — the in-flight 11th
+  // round never runs without one (the 0.21.2 defect).
+  assert.equal(sends.length, 1)
+  assert.notEqual(bot.cardMessageId, undefined)
+  assert.notEqual(bot.cardMessageId, 'm0')
+  assert.equal(bot.cardIndex, 2)
   // Rotation must NOT end the session/turn.
   assert.equal(bot.runState.running, true)
   assert.equal(bot.runState.turnEndReason, undefined)
-  assert.equal(bot.cardIndex, 2)
+  // ORDER: the new card is sent BEFORE the old one is archived.
+  const sendOp = ops.find(op => op.kind === 'send')
+  const archiveOps = ops.filter(op => op.kind === 'patch' && op.card.header.title.content.startsWith('📎 已归档'))
+  assert.equal(archiveOps.length, 1)
+  assert.ok(sendOp.i < archiveOps[0].i, `new card send (#${sendOp.i}) must precede the old card's archive (#${archiveOps[0].i})`)
+  // The OLD card is archived grey as a read-only record — never an end phrase.
+  const archived = archiveOps[0]
+  assert.equal(archived.id, 'm0')
+  assert.equal(archived.card.header.template, 'grey')
+  assert.equal(archived.card.header.title.content, '📎 已归档 · 续见卡 2')
+  assert.equal(archived.card.body.elements[0].content, '**Round 1–10**')
+  const archivedJson = JSON.stringify(archived.card)
+  assert.ok(!archivedJson.includes('已结束'), 'an archived card must not claim the turn ended')
+  assert.ok(!archivedJson.includes('（生成中）'), 'an archived card carries no in-flight placeholder')
+  assert.ok(!archived.card.body.elements.some(e => e.tag === 'button'), 'an archived card is read-only')
+  assert.equal(archived.card.body.elements.filter(e => e.tag === 'collapsible_panel').length, 10, 'the archived card keeps its 10 round panels')
+  // The NEW card continues the turn-level numbering.
+  assert.equal(sends[0].header.title.content, 'long turn')
+  assert.equal(sends[0].header.template, 'blue')
+  // The profile label is environment-dependent (absent in CI); the card
+  // index suffix is the contract.
+  assert.match(sends[0].header.subtitle.content, / · 卡 2$/)
+  assert.match(sends[0].body.elements[0].content, /^\*\*Round 11\*\*/)
+  assert.ok(JSON.stringify(sends[0]).includes('（生成中）'), 'the new live card carries the in-flight placeholder')
+  const fresh = JSON.stringify(sends[0])
+  assert.ok(!fresh.includes('round 1 answer'), 'old panels must not carry over')
+  // The 11th round lands on the new card as Round 11.
   bot.runState.rounds = 11
   bot.runState.lastRoundText = 'round 11 answer'
   bot.runState.roundReplies = [{ round: 11, text: 'round 11 answer', durationMs: 100, tools: [] }]
   await bot.settleRound()
-  assert.equal(sends.length, 1)
-  assert.equal(sends[0].header.title.content, 'long turn')
-  // The profile label is environment-dependent (absent in CI); the card
-  // index suffix is the contract.
-  assert.match(sends[0].header.subtitle.content, / · 卡 2$/)
-  assert.match(sends[0].body.elements[0].content, /^\*\*Round 12\*\*/)
-  const panelHeaders = sends[0].body.elements.filter(e => e.tag === 'collapsible_panel').map(e => e.header.title.content)
+  assert.equal(sends.length, 1, 'round 11 patches the new card in place — no extra card')
+  const panelHeaders = bot.cardMessageId === undefined ? [] : ops.filter(op => op.kind === 'patch').at(-1).card.body.elements.filter(e => e.tag === 'collapsible_panel').map(e => e.header.title.content)
   assert.ok(panelHeaders.some(h => h.startsWith('**Round 11**')), 'card 2 panel keeps turn-level number 11')
-  const fresh = JSON.stringify(sends[0])
-  assert.ok(!fresh.includes('round 1 answer'), 'old panels must not carry over')
-  assert.ok(fresh.includes('round 11 answer'))
+  const lastPatch = ops.filter(op => op.kind === 'patch').at(-1)
+  assert.ok(JSON.stringify(lastPatch.card).includes('round 11 answer'))
 })
 
-test('ask settlement on the bound session freezes the live card; the next card keeps turn-level numbering', async () => {
-  const patches = []
+test('rotation rolls back when the new card cannot be sent: the old card stays live, no round is lost, the next settle retries', async () => {
+  const ops = []
+  let sends = 0
+  let bot
+  const lark = {
+    async sendCard(_chatId, card) {
+      sends += 1
+      ops.push({ i: ops.length + 1, kind: 'send', card })
+      // The FIRST send is the rotation's new card (rounds 1..9 patch in
+      // place). Fail it, and fold an 11th reply while it is in flight.
+      if (sends === 1) {
+        bot.runState.rounds = 11
+        bot.runState.lastRoundText = 'round 11 answer'
+        bot.runState.roundReplies = [...bot.runState.roundReplies, { round: 11, text: 'round 11 answer', durationMs: 100, tools: [] }]
+        return undefined
+      }
+      return `m${ops.length}`
+    },
+    async patchCard(id, card) { ops.push({ i: ops.length + 1, kind: 'patch', id, card }); return true },
+  }
+  bot = roundBot(lark)
+  bot.runState.running = true
+  bot.runState.userPrompt = 'long turn'
+  bot.cardMessageId = 'm0'
+  for (let i = 1; i <= 10; i++) {
+    bot.runState.rounds = i
+    bot.runState.lastRoundText = `round ${i} answer`
+    bot.runState.roundReplies = [...bot.runState.roundReplies, { round: i, text: `round ${i} answer`, durationMs: 100, tools: [] }]
+    await bot.settleRound()
+  }
+  // Rollback: the old card is STILL the live card, was never archived, and
+  // the index is back to 1.
+  assert.equal(bot.cardMessageId, 'm0')
+  assert.equal(bot.cardIndex, 1)
+  assert.equal(ops.filter(op => op.kind === 'patch' && op.card.header.title.content.startsWith('📎 已归档')).length, 0, 'a failed rotation must not archive the old card')
+  // The 11th reply folded mid-await survives on the old card, and the card
+  // still counts 10 — the next settle retries the rotation.
+  assert.deepEqual(bot.runState.roundReplies.map(r => r.round), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11])
+  assert.equal(bot.runState.cardRounds, 10)
+  assert.equal(bot.runState.running, true)
+  assert.equal(bot.runState.turnEndReason, undefined)
+  // The folded round 11 is still unsettled — settling it retries and lands.
+  await bot.settleRound()
+  assert.equal(sends, 2)
+  const retrySend = ops.filter(op => op.kind === 'send')[1]
+  assert.notEqual(bot.cardMessageId, undefined)
+  assert.notEqual(bot.cardMessageId, 'm0')
+  assert.equal(bot.cardIndex, 2)
+  assert.equal(bot.runState.cardRounds, 0, 'the retried-into card starts its own 10-round count fresh')
+  const archives = ops.filter(op => op.kind === 'patch' && op.card.header.title.content.startsWith('📎 已归档'))
+  assert.equal(archives.length, 1)
+  assert.equal(archives[0].id, 'm0')
+  assert.equal(archives[0].card.body.elements[0].content, '**Round 1–11**')
+  assert.deepEqual(bot.runState.roundReplies, [], 'the new card starts empty after the retry')
+  // The profile label is environment-dependent (absent in CI); the card
+  // index suffix is the contract.
+  assert.match(retrySend.card.header.subtitle.content, / · 卡 2$/)
+})
+
+test('rotation tolerates a failed archive patch: the new card is live either way', async () => {
+  const ops = []
+  const bot = roundBot({
+    async sendCard(_chatId, card) { ops.push({ i: ops.length + 1, kind: 'send', card }); return `m${ops.length}` },
+    async patchCard(id, card) {
+      ops.push({ i: ops.length + 1, kind: 'patch', id, card })
+      return !card.header.title.content.startsWith('📎 已归档') // the archive patch fails
+    },
+  })
+  bot.runState.running = true
+  bot.runState.userPrompt = 'long turn'
+  bot.cardMessageId = 'm0'
+  for (let i = 1; i <= 10; i++) {
+    bot.runState.rounds = i
+    bot.runState.lastRoundText = `round ${i} answer`
+    bot.runState.roundReplies = [...bot.runState.roundReplies, { round: i, text: `round ${i} answer`, durationMs: 100, tools: [] }]
+    await bot.settleRound()
+  }
+  assert.equal(ops.filter(op => op.kind === 'patch' && op.card.header.title.content.startsWith('📎 已归档')).length, 1)
+  assert.notEqual(bot.cardMessageId, undefined)
+  assert.notEqual(bot.cardMessageId, 'm0')
+  assert.equal(bot.cardIndex, 2)
+  assert.equal(bot.runState.running, true)
+  assert.deepEqual(bot.runState.roundReplies, [])
+})
+
+test('ask settlement on the bound session opens the next card first, then archives the live one; numbering continues', async () => {
+  const ops = []
   const sends = []
   const bot = roundBot({
-    async sendCard(_chatId, card) { sends.push(card); return `m${sends.length + 1}` },
-    async patchCard(id, card) { patches.push({ id, card }); return true },
+    async sendCard(_chatId, card) { sends.push(card); ops.push({ i: ops.length + 1, kind: 'send', card }); return `m${ops.length}` },
+    async patchCard(id, card) { ops.push({ i: ops.length + 1, kind: 'patch', id, card }); return true },
   })
   bot.runState.running = true
   bot.runState.rounds = 3
@@ -1903,17 +2009,23 @@ test('ask settlement on the bound session freezes the live card; the next card k
     { round: 3, text: 'c', durationMs: 100, tools: [] },
   ]
   bot.cardMessageId = 'm0'
-  await bot.rotateCard()
-  assert.equal(patches.length, 1)
-  assert.equal(patches[0].id, 'm0')
-  assert.equal(patches[0].card.header.template, 'grey')
-  assert.equal(bot.cardMessageId, undefined)
+  bot.rotateOnAskSettle({ sessionId: 's1' })
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(sends.length, 1, 'the next card opens immediately — no settle needed')
+  assert.match(sends[0].header.subtitle.content, / · 卡 2$/)
+  assert.match(sends[0].body.elements[0].content, /^\*\*Round 4\*\*/)
+  const archives = ops.filter(op => op.kind === 'patch' && op.card.header.title.content.startsWith('📎 已归档'))
+  assert.equal(archives.length, 1)
+  assert.equal(archives[0].id, 'm0')
+  assert.equal(archives[0].card.header.title.content, '📎 已归档 · 续见卡 2')
+  assert.equal(archives[0].card.body.elements[0].content, '**Round 1–3**')
+  assert.ok(ops.find(op => op.kind === 'send').i < archives[0].i, 'the next card opens before the old one is archived')
+  assert.notEqual(bot.cardMessageId, undefined)
   assert.equal(bot.runState.roundReplies.length, 0)
   assert.equal(bot.runState.rounds, 3) // turn-level counter survives
   assert.equal(bot.runState.running, true)
   assert.equal(bot.cardIndex, 2)
   assert.equal(bot.runState.cardRounds, 0)
-  assert.equal(sends.length, 0)
 })
 
 test('ask settlement never rotates when no turn is running, no card is live, or the ask is foreign', async () => {
