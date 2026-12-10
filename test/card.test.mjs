@@ -78,10 +78,13 @@ test('running turn card: header = latest prompt first line over id8 · profile, 
   assert.equal(card.header.title.content, 'fix the login bug')
   assert.equal(card.header.subtitle.content, 'ab12cd34 · desktop')
   // Status line stays first; the one-line think activity is pinned to the
-  // bottom (after any panels), no folded panels yet.
+  // bottom (after any panels). The in-flight round has a collapsed
+  // `（生成中）` placeholder; no settled reply panels yet.
   assert.match(md(card), /^\*\*Round 1\*\* · 🤔 thinking · 1s$/)
   assert.match(activityOf(card), /^🤔 think · 1s$/)
-  assert.equal(panels(card).length, 0)
+  assert.equal(panels(card).length, 1)
+  assert.match(panels(card)[0].header.title.content, /\*\*Round 1\*\* · （生成中）· ⏳/)
+  assert.equal(panels(card)[0].expanded, false)
   assert.ok(hash.length > 0)
 })
 
@@ -156,16 +159,28 @@ test('streaming text lands as one ✍️ line; landing the message removes it an
   foldBoundEvent(state, event('assistant/message', { message: { content: [{ type: 'text', text: 'the fix is in' }] } }, 1200, 3))
   card = buildStatusCard(state, { sessionLabel: 'x', displayThink: false, now: 2000 }).card
   assert.doesNotMatch(activityOf(card), /✍️/)
-  assert.equal(panels(card).length, 1)
+  // One settled panel + the in-flight `（生成中）` placeholder.
+  assert.equal(panels(card).length, 2)
   assert.match(panels(card)[0].elements[0].content, /the fix is in/)
+  assert.equal(panels(card)[0].expanded, true)
+  assert.match(panels(card)[1].header.title.content, /（生成中）/)
+
+  // At turn/end the placeholder is gone and the latest settled round stays
+  // expanded so the conclusion is readable without a tap.
+  foldBoundEvent(state, event('turn/end', { reason: { kind: 'completed' } }, 2500, 4))
+  const ended = buildStatusCard(state, { sessionLabel: 'x', displayThink: false, now: 2500 }).card
+  assert.equal(panels(ended).length, 1)
+  assert.doesNotMatch(panels(ended)[0].header.title.content, /生成中/)
+  assert.equal(panels(ended)[0].expanded, true)
 })
 
-test('reply panels are in settlement order (old first), collapsed, titled by a clipped first line', () => {
+test('reply panels are in settlement order (old first), latest expanded, titled by a clipped first line', () => {
   const state = repliedState(3, { text: i => `reply number ${i}\nsecond line ${i}` })
+  foldBoundEvent(state, event('turn/end', { reason: { kind: 'completed' } }, 9000, 99))
   const card = buildStatusCard(state, { sessionLabel: 'x', displayThink: false, now: 5000 }).card
   const ps = panels(card)
   assert.equal(ps.length, 3)
-  assert.deepEqual(ps.map(p => p.expanded), [false, false, false])
+  assert.deepEqual(ps.map(p => p.expanded), [false, false, true])
   assert.match(ps[0].header.title.content, /Round 1.*reply number 1/)
   assert.match(ps[2].header.title.content, /Round 3.*reply number 3/)
   assert.equal(ps[0].elements[0].content, 'reply number 1\nsecond line 1')
@@ -190,18 +205,35 @@ test('panel budget: per-panel 4000 chars and total 18000 — oldest panels dropp
   const ps = panels(card)
   assert.ok(ps.length < 6)
   for (const p of ps) assert.ok(p.elements[0].content.length <= 4000 + 30) // truncation notice
-  // The newest round is always kept.
-  assert.match(ps.at(-1).header.title.content, /Round 6/)
+  // The newest round is always kept (the last panel is the `（生成中）`
+  // placeholder because the turn is still running).
+  assert.match(ps.at(-2).header.title.content, /Round 6/)
+  assert.match(ps.at(-1).header.title.content, /（生成中）/)
+
+  foldBoundEvent(state, event('turn/end', { reason: { kind: 'completed' } }, 11_000, 99))
+  const ended = buildStatusCard(state, { sessionLabel: 'x', displayThink: false, now: 10_000 }).card
+  assert.match(panels(ended).at(-1).header.title.content, /Round 6/)
+  assert.equal(panels(ended).at(-1).expanded, true)
 })
 
-test('empty-text rounds get no panel even though their counter advances', () => {
+test('empty-text rounds get a panel whose body lists the tools settled in that round', () => {
   const state = initialRunState()
   foldBoundEvent(state, event('turn/start', { turn: 1 }, 1000, 1))
-  foldBoundEvent(state, event('assistant/message', { message: { content: [] } }, 2000, 2))
-  foldBoundEvent(state, event('assistant/message', { message: { content: [{ type: 'text', text: 'done' }] } }, 3000, 3))
+  foldBoundEvent(state, event('tool/call', { callId: 'c1', name: 'bash', arguments: '' }, 1100, 2))
+  foldBoundEvent(state, event('tool/result', { callId: 'c1', isError: false }, 1500, 3))
+  foldBoundEvent(state, event('tool/call', { callId: 'c2', name: 'read', arguments: '' }, 1600, 4))
+  foldBoundEvent(state, event('tool/result', { callId: 'c2', message: { content: [{ isError: true }] } }, 1800, 5))
+  foldBoundEvent(state, event('assistant/message', { message: { content: [] } }, 2000, 6))
+  foldBoundEvent(state, event('assistant/message', { message: { content: [{ type: 'text', text: 'done' }] } }, 3000, 7))
+  foldBoundEvent(state, event('turn/end', { reason: { kind: 'completed' } }, 3100, 8))
   const card = buildStatusCard(state, { sessionLabel: 'x', displayThink: false, now: 3000 }).card
-  assert.equal(panels(card).length, 1)
-  assert.match(panels(card)[0].header.title.content, /Round 2/)
+  const ps = panels(card)
+  assert.equal(ps.length, 2)
+  assert.match(ps[0].header.title.content, /Round 1.*🔧 bash, read/)
+  assert.match(ps[0].elements[0].content, /🔧 bash · ✔ 0s/)
+  assert.match(ps[0].elements[0].content, /🔧 read · ✘ 0s/)
+  assert.equal(ps[0].expanded, false)
+  assert.equal(ps[1].expanded, true)
 })
 
 test('subagent and Todo sections render as collapsed panels after the round panels', () => {
@@ -211,10 +243,11 @@ test('subagent and Todo sections render as collapsed panels after the round pane
     { content: 'one', status: 'completed' },
     { content: 'two', status: 'in_progress' },
   ] }, 1200, 3))
+  foldBoundEvent(state, event('turn/end', { reason: { kind: 'completed' } }, 2000, 4))
   const card = buildStatusCard(state, { sessionLabel: 'x', displayThink: false, now: 3000 }).card
   const ps = panels(card)
   assert.equal(ps.length, 3)
-  assert.deepEqual(ps.map(p => p.expanded), [false, false, false])
+  assert.deepEqual(ps.map(p => p.expanded), [true, false, false])
   assert.match(ps[1].header.title.content, /子代理/)
   assert.match(ps[1].elements[0].content, /oldfox·c2aa · ⏳ round 0/)
   assert.match(ps[2].header.title.content, /Todo · ☑ 1\/2/)

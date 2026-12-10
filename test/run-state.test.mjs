@@ -14,6 +14,7 @@ import {
   foldChildStreamChunk,
   foldRequestError,
   foldTurnStopping,
+  finalReplyText,
   initialRunState,
   planTodosOf,
   reasoningTail,
@@ -80,15 +81,16 @@ test('latest user prompt and every non-empty round reply survive across rounds',
   beginRound(state)
   assert.equal(state.userPrompt, 'course corrected')
   assert.equal(state.roundReplies.length, 1)
-  assert.deepEqual(state.roundReplies[0], { round: 1, text: 'first reply', durationMs: 500 })
-  // Empty-text (pure tool) rounds are skipped; the counter still advances.
+  assert.deepEqual(state.roundReplies[0], { round: 1, text: 'first reply', durationMs: 500, tools: [] })
+  // Empty-text (pure tool) rounds now occupy a reply entry too; the counter
+  // advances for both, and the entries keep the turn-level round number.
   foldBoundEvent(state, event('assistant/message', { message: { content: [] } }, 1800, 7))
   foldBoundEvent(state, event('assistant/message', { message: { content: [{ type: 'text', text: 'second reply' }] } }, 2100, 8))
   foldBoundEvent(state, event('turn/end', { turn: 1, reason: { kind: 'completed' } }, 2200, 9))
   assert.equal(state.rounds, 3)
-  assert.deepEqual(state.roundReplies.map(r => r.round), [1, 3])
-  assert.deepEqual(state.roundReplies.map(r => r.text), ['first reply', 'second reply'])
-  assert.deepEqual(state.roundReplies.map(r => r.durationMs), [500, 300])
+  assert.deepEqual(state.roundReplies.map(r => r.round), [1, 2, 3])
+  assert.deepEqual(state.roundReplies.map(r => r.text), ['first reply', '', 'second reply'])
+  assert.deepEqual(state.roundReplies.map(r => r.durationMs), [500, 300, 300])
   // The NEXT turn clears both fields.
   foldBoundEvent(state, event('turn/start', { turn: 2 }, 3000, 10))
   assert.equal(state.userPrompt, undefined)
@@ -608,7 +610,7 @@ test('a name-bearing tool-call run counts as the first token at time0', () => {
   assert.equal(state.lastRoundFirstTokenMs, 50) // 1050 - 1000
 })
 
-test('beginCard starts a fresh card mid-turn: rounds renumber from 1, turn counters survive', () => {
+test('beginCard starts a fresh card mid-turn: round numbers continue, turn still running', () => {
   const state = initialRunState()
   foldBoundEvent(state, event('turn/start', { turn: 1 }, 1000, 1))
   foldBoundEvent(state, event('assistant/message', { message: { content: [{ type: 'text', text: 'one' }] } }, 2000, 2))
@@ -617,9 +619,28 @@ test('beginCard starts a fresh card mid-turn: rounds renumber from 1, turn count
   beginCard(state)
   assert.equal(state.cardRounds, 0)
   assert.equal(state.roundReplies.length, 0)
-  assert.equal(state.turnRoundBase, 2)
   assert.equal(state.rounds, 2) // turn-level counter survives
+  assert.equal(state.running, true) // rotation never ends the turn
+  assert.equal(state.turnEndReason, undefined)
   foldBoundEvent(state, event('assistant/message', { message: { content: [{ type: 'text', text: 'three' }] } }, 4000, 4))
-  assert.equal(state.roundReplies[0].round, 1)
+  assert.equal(state.roundReplies[0].round, 3) // card 2 continues at Round 3
   assert.equal(state.rounds, 3)
+})
+
+test('a pure-tool round keeps its tools snapshot on the reply entry; finalReplyText skips empty text', () => {
+  const state = initialRunState()
+  foldBoundEvent(state, event('turn/start', { turn: 1 }, 1000, 1))
+  foldBoundEvent(state, event('tool/call', { callId: 'c1', name: 'bash', arguments: '' }, 1100, 2))
+  foldBoundEvent(state, event('tool/result', { callId: 'c1', isError: false }, 1300, 3))
+  foldBoundEvent(state, event('assistant/message', { message: { content: [] } }, 1400, 4))
+  assert.deepEqual(state.roundReplies[0], {
+    round: 1, text: '', durationMs: 400,
+    tools: [{ name: 'bash', ok: true, durationMs: 200 }],
+  })
+  assert.equal(finalReplyText(state), '')
+  foldBoundEvent(state, event('assistant/message', { message: { content: [{ type: 'text', text: 'the answer' }] } }, 2000, 5))
+  assert.equal(finalReplyText(state), 'the answer')
+  // A trailing empty round after an earlier answer falls back to that answer.
+  foldBoundEvent(state, event('assistant/message', { message: { content: [] } }, 2100, 6))
+  assert.equal(finalReplyText(state), 'the answer')
 })

@@ -60,8 +60,8 @@ test('a settled round patches the SAME accumulating card — no new card, no bod
   assert.equal(patches[0].id, 'm0')
   assert.equal(patches[0].card.header.title.content, 'fix the login bug')
   const panel = patches[0].card.body.elements.find(e => e.tag === 'collapsible_panel' && e.header.title.content.includes('round one answer'))
-  assert.ok(panel !== undefined, 'the settled round renders as a collapsed panel')
-  assert.equal(panel.expanded, false)
+  assert.ok(panel !== undefined, 'the settled round renders as a panel')
+  assert.equal(panel.expanded, true, 'the latest settled round is expanded')
   assert.ok(panel.elements[0].content.includes('round one answer'))
   // No standalone card was sent for the round.
   assert.equal(sends.length, 0)
@@ -1844,7 +1844,7 @@ test('a stored binding attaches when its session becomes live after startup', as
   assert.equal(boundId, 'stored-1')
 })
 
-test('rotation: the 10th settle freezes the card grey and the 11th opens a fresh card numbered from Round 1', async () => {
+test('rotation: the 10th settle freezes the card grey and the 11th continues at Round 11 on a fresh card — turn stays running', async () => {
   const patches = []
   const sends = []
   const bot = roundBot({
@@ -1855,8 +1855,9 @@ test('rotation: the 10th settle freezes the card grey and the 11th opens a fresh
   bot.runState.userPrompt = 'long turn'
   bot.cardMessageId = 'm0'
   for (let i = 1; i <= 10; i++) {
+    bot.runState.rounds = i
     bot.runState.lastRoundText = `round ${i} answer`
-    bot.runState.roundReplies = [...bot.runState.roundReplies, { round: i, text: `round ${i} answer`, durationMs: 100 }]
+    bot.runState.roundReplies = [...bot.runState.roundReplies, { round: i, text: `round ${i} answer`, durationMs: 100, tools: [] }]
     await bot.settleRound()
     if (i < 10) assert.equal(bot.cardMessageId, 'm0')
   }
@@ -1865,18 +1866,28 @@ test('rotation: the 10th settle freezes the card grey and the 11th opens a fresh
   assert.equal(grey[0].id, 'm0')
   assert.equal(bot.cardMessageId, undefined)
   assert.equal(sends.length, 0)
+  // Rotation must NOT end the session/turn.
+  assert.equal(bot.runState.running, true)
+  assert.equal(bot.runState.turnEndReason, undefined)
+  assert.equal(bot.cardIndex, 2)
+  bot.runState.rounds = 11
   bot.runState.lastRoundText = 'round 11 answer'
-  bot.runState.roundReplies = [{ round: 1, text: 'round 11 answer', durationMs: 100 }]
+  bot.runState.roundReplies = [{ round: 11, text: 'round 11 answer', durationMs: 100, tools: [] }]
   await bot.settleRound()
   assert.equal(sends.length, 1)
   assert.equal(sends[0].header.title.content, 'long turn')
-  assert.match(sends[0].body.elements[0].content, /^\*\*Round 1\*\*/)
+  // The profile label is environment-dependent (absent in CI); the card
+  // index suffix is the contract.
+  assert.match(sends[0].header.subtitle.content, / · 卡 2$/)
+  assert.match(sends[0].body.elements[0].content, /^\*\*Round 12\*\*/)
+  const panelHeaders = sends[0].body.elements.filter(e => e.tag === 'collapsible_panel').map(e => e.header.title.content)
+  assert.ok(panelHeaders.some(h => h.startsWith('**Round 11**')), 'card 2 panel keeps turn-level number 11')
   const fresh = JSON.stringify(sends[0])
   assert.ok(!fresh.includes('round 1 answer'), 'old panels must not carry over')
   assert.ok(fresh.includes('round 11 answer'))
 })
 
-test('ask settlement on the bound session freezes the live card and restarts numbering', async () => {
+test('ask settlement on the bound session freezes the live card; the next card keeps turn-level numbering', async () => {
   const patches = []
   const sends = []
   const bot = roundBot({
@@ -1886,7 +1897,11 @@ test('ask settlement on the bound session freezes the live card and restarts num
   bot.runState.running = true
   bot.runState.rounds = 3
   bot.runState.userPrompt = 'continue the work'
-  bot.runState.roundReplies = [{ round: 1, text: 'a' }, { round: 2, text: 'b' }, { round: 3, text: 'c' }]
+  bot.runState.roundReplies = [
+    { round: 1, text: 'a', durationMs: 100, tools: [] },
+    { round: 2, text: 'b', durationMs: 100, tools: [] },
+    { round: 3, text: 'c', durationMs: 100, tools: [] },
+  ]
   bot.cardMessageId = 'm0'
   await bot.rotateCard()
   assert.equal(patches.length, 1)
@@ -1894,7 +1909,9 @@ test('ask settlement on the bound session freezes the live card and restarts num
   assert.equal(patches[0].card.header.template, 'grey')
   assert.equal(bot.cardMessageId, undefined)
   assert.equal(bot.runState.roundReplies.length, 0)
-  assert.equal(bot.runState.turnRoundBase, 3)
+  assert.equal(bot.runState.rounds, 3) // turn-level counter survives
+  assert.equal(bot.runState.running, true)
+  assert.equal(bot.cardIndex, 2)
   assert.equal(bot.runState.cardRounds, 0)
   assert.equal(sends.length, 0)
 })

@@ -12,11 +12,14 @@
  * - prompts inject via `agent.steer` while a turn runs (join the CURRENT
  *   turn's next round — the operator's mid-course corrections land
  *   immediately) and `agent.followup` when idle (open the next turn);
- * - one accumulating card per TURN: opened at turn/start, patched in place on
+ * - accumulating cards per TURN: opened at turn/start, patched in place on
  *   the 5s status beat ONLY when content changed (pseudo-streaming: in-flight
- *   text grows a ✍️ tail between beats), each settled round adds a folded
- *   panel to that SAME card, then at turn/end the card freezes grey and a
- *   separate final-answer card carries the last reply verbatim;
+ *   text grows a ✍️ tail between beats), each settled round adds a panel to
+ *   that SAME card (the latest settled one expanded, older ones folded,
+ *   pure-tool rounds showing their tool list), and at most 10 rounds share a
+ *   card — the 11th continues on a fresh card with TURN-level round numbers
+ *   (no restart); at turn/end the last card freezes grey and a separate
+ *   final-answer card carries the last reply verbatim;
  * - card operations serialize on a chain so the beat never interleaves with
  *   settlement or turn/end;
  * - no replay of session history on bind (live events from bind time on).
@@ -291,6 +294,8 @@ export class FeishuBot {
   private pendingPicker: PendingPicker | undefined
   private cardMessageId: string | undefined
   private cardHash: string | undefined
+  /** 1-based index of the current accumulating card, bumped on each rotation. */
+  private cardIndex = 1
   /** Session id whose route facts were already backfilled from its log. */
   private routeBackfilledFor: string | undefined
   /** Live ask-user questions keyed by the card's question id. */
@@ -2031,6 +2036,7 @@ export class FeishuBot {
       actions: this.roundActions('stop'),
       preset: this.sessionPreset(),
       profileName: this.profileName,
+      cardIndex: this.cardIndex,
     })
     const messageId = await this.lark.sendCard(chatId, card)
     if (messageId !== undefined) {
@@ -2070,6 +2076,7 @@ export class FeishuBot {
       actions: this.roundActions('stop'),
       preset: this.sessionPreset(),
       profileName: this.profileName,
+      cardIndex: this.cardIndex,
     })
     if (hash === this.cardHash) return
     this.cardHash = hash
@@ -2091,6 +2098,7 @@ export class FeishuBot {
       actions: this.roundActions('stop'),
       preset: this.sessionPreset(),
       profileName: this.profileName,
+      cardIndex: this.cardIndex,
     })
     if (hash === this.cardHash) return
     this.cardHash = hash
@@ -2100,9 +2108,9 @@ export class FeishuBot {
   /**
    * Rotate the accumulating card mid-turn: freeze the current card grey in
    * place (its history stays readable on the phone) and forget it, so the
-   * next settle opens a fresh card whose rounds renumber from 1. Triggered by
-   * the per-card round cap and by a settled ask on the bound session. Runs on
-   * the serial card chain.
+   * next settle opens a fresh card that CONTINUES the turn's round numbering
+   * (card 2 starts at Round 11). Triggered by the per-card round cap and by a
+   * settled ask on the bound session. Runs on the serial card chain.
    */
   private async rotateCard(): Promise<void> {
     const chatId = this.store.get().lastChatId
@@ -2114,6 +2122,7 @@ export class FeishuBot {
         now: this.now(),
         preset: this.sessionPreset(),
         profileName: this.profileName,
+        cardIndex: this.cardIndex,
         frozen: true,
       })
       // A failed freeze is tolerated: the old card keeps its last live
@@ -2122,6 +2131,8 @@ export class FeishuBot {
     }
     this.cardMessageId = undefined
     this.cardHash = undefined
+    // The frozen card keeps its own index; the NEXT card gets the next one.
+    this.cardIndex += 1
     beginCard(this.runState)
   }
 
@@ -2145,6 +2156,7 @@ export class FeishuBot {
         actions: this.roundActions('stop'),
         preset: this.sessionPreset(),
         profileName: this.profileName,
+        cardIndex: this.cardIndex,
       })
       let cardLost = false
       if (this.cardMessageId !== undefined) {
@@ -2170,9 +2182,10 @@ export class FeishuBot {
       }
     }
     // Count this settlement against the live card; at the cap the card
-    // rotates (frozen grey, numbering restarts) and the next settle opens
-    // the fresh card. Counting runs even without a chat (the cap still
-    // bounds what a late-opened card accumulates).
+    // rotates (frozen grey) and the next settle opens a fresh card that
+    // continues the turn's round numbering. Rotation never ends the turn.
+    // Counting runs even without a chat (the cap still bounds what a
+    // late-opened card accumulates).
     this.runState.cardRounds += 1
     if (this.runState.cardRounds >= CARD_MAX_ROUNDS) await this.rotateCard()
     beginRound(this.runState)
@@ -2192,6 +2205,7 @@ export class FeishuBot {
       now: this.now(),
       preset: this.sessionPreset(),
       profileName: this.profileName,
+      cardIndex: this.cardIndex,
       frozen: true,
     })
     if (this.cardMessageId !== undefined) {
@@ -2208,6 +2222,7 @@ export class FeishuBot {
       now: this.now(),
       preset: this.sessionPreset(),
       profileName: this.profileName,
+      cardIndex: this.cardIndex,
     })
     const finalText = finalReplyText(this.runState)
     const finalSent = await this.lark.sendCard(chatId, final)
@@ -2251,6 +2266,7 @@ export class FeishuBot {
     this.runState.runSeqToChild = fresh.runSeqToChild
     this.cardMessageId = undefined
     this.cardHash = undefined
+    this.cardIndex = 1
     this.resumeCardMessageId = undefined
     this.modelFlow = undefined
     this.turnOriginMessageId = undefined

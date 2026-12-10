@@ -69,6 +69,8 @@ export interface CardContext {
   preset?: string
   /** Profile name of the launching dsh profile — header subtitle when known. */
   profileName?: string
+  /** 1-based card index after a mid-turn rotation; ≥2 adds `· 卡 N` to the subtitle. */
+  cardIndex?: number
   /** True for the turned-end process card frozen to grey (no stop button). */
   frozen?: boolean
 }
@@ -147,13 +149,13 @@ export function turnPhase(state: RunState): TurnPhase {
 }
 
 /**
- * Round number for the header: the round IN FLIGHT while running (completed
- * rounds + 1 — "Round 1 · 🤔 thinking" reads as the first round underway),
- * the total count once the turn ended.
+ * Round number for the header/status line: the round IN FLIGHT while running
+ * (completed rounds + 1 — "Round 3 · 🤔 thinking" reads as the third round
+ * underway), or the total count once the turn ended. This is TURN-level and
+ * never resets on a card rotation — card 2 continues at Round 11.
  */
 export function roundNumber(state: RunState): number {
-  const settled = state.rounds - state.turnRoundBase
-  return state.running ? settled + 1 : settled
+  return state.running ? state.rounds + 1 : state.rounds
 }
 
 /**
@@ -269,8 +271,11 @@ function promptTitle(state: RunState): string {
 }
 
 /** Header subtitle: bound short id plus the launching profile when known. */
-function cardSubtitle(sessionLabel: string, profileName: string | undefined): string {
-  return profileName === undefined || profileName === '' ? sessionLabel : `${sessionLabel} · ${profileName}`
+function cardSubtitle(sessionLabel: string, profileName: string | undefined, cardIndex?: number): string {
+  const base = profileName === undefined || profileName === ''
+    ? sessionLabel
+    : `${sessionLabel} · ${profileName}`
+  return cardIndex !== undefined && cardIndex >= 2 ? `${base} · 卡 ${cardIndex}` : base
 }
 
 /** End phrase for the final card's header/body (`✅ 完成`, `❌ 失败`, …). */
@@ -279,14 +284,17 @@ function endPhrase(state: RunState): string {
 }
 
 /**
- * One folded panel per settled round reply, in settlement order (old first).
- * The panel title is a clipped first line of the reply; the body ships
- * verbatim (mojibake repaired, dangling fence closed) with a per-panel cap
- * and a total budget — when the budget is exceeded the OLDEST panels drop.
+ * One panel per settled round, in settlement order (old first). The LATEST
+ * settled round ships expanded so the conclusion is readable without a tap;
+ * every older round is collapsed. A pure-tool round (no text) gets a header
+ * listing its tool names and a body of `🔧 name · ✔/✘ 时长` lines, so every
+ * round has a place on the card even when the model said nothing. Verbatim
+ * text bodies keep the per-panel cap and total budget — over budget the
+ * OLDEST panels drop. While the turn runs, a collapsed `（生成中）` placeholder
+ * for the in-flight round is appended last; it vanishes at turn/end.
  */
 function roundPanels(state: RunState): Array<Record<string, unknown>> {
   const replies = state.roundReplies
-  if (replies.length === 0) return []
   const capped = replies.map(rep => ({
     ...rep,
     text: closeOpenFence(repairMojibake(truncateBody(rep.text, PANEL_BODY_CHARS))),
@@ -299,12 +307,36 @@ function roundPanels(state: RunState): Array<Record<string, unknown>> {
     kept = kept.slice(1)
     dropped += 1
   }
-  const panels: Array<Record<string, unknown>> = kept.map(rep => ({
-    tag: 'collapsible_panel',
-    expanded: false,
-    header: { title: { tag: 'markdown', content: `**Round ${rep.round}** · ${formatDuration(rep.durationMs)} · ${clipLine(rep.text, PANEL_TITLE_CLIP)}` } },
-    elements: [{ tag: 'markdown', content: rep.text }],
-  }))
+  const panels: Array<Record<string, unknown>> = kept.map((rep, index) => {
+    const hasText = rep.text.trim() !== ''
+    // Defensive: a round folded before this field existed (or a hand-built
+    // state in a test) has no tools array — treat it as an empty tool list.
+    const tools = rep.tools ?? []
+    const toolNames = tools.map(tool => tool.name).join(', ')
+    const title = hasText
+      ? `**Round ${rep.round}** · ${formatDuration(rep.durationMs)} · ${clipLine(rep.text, PANEL_TITLE_CLIP)}`
+      : `**Round ${rep.round}** · ${formatDuration(rep.durationMs)} · ${toolNames === '' ? '（无回复）' : `🔧 ${clipLine(toolNames, PANEL_TITLE_CLIP)}`}`
+    const body = hasText
+      ? rep.text
+      : tools.length === 0
+        ? '_（无文字回复，本轮无工具调用）_'
+        : tools.map(tool => `🔧 ${tool.name} · ${tool.ok ? '✔' : '✘'} ${formatDuration(tool.durationMs)}`).join('\n')
+    return {
+      tag: 'collapsible_panel',
+      expanded: index === kept.length - 1,
+      header: { title: { tag: 'markdown', content: title } },
+      elements: [{ tag: 'markdown', content: body }],
+    }
+  })
+  if (state.running) {
+    const tail = streamingTextTail(state)
+    panels.push({
+      tag: 'collapsible_panel',
+      expanded: false,
+      header: { title: { tag: 'markdown', content: `**Round ${roundNumber(state)}** · （生成中）· ⏳` } },
+      elements: [{ tag: 'markdown', content: tail === undefined ? '_生成中…_' : `✍️ _${clipLine(tail, TAIL_CLIP)}_` }],
+    })
+  }
   if (dropped > 0) {
     panels.unshift({ tag: 'markdown', content: `_… 更早 ${dropped} 轮（已省略）_` })
   }
@@ -529,9 +561,9 @@ function statsFooterElement(footer: string): Record<string, unknown> | undefined
  * any round settlement, phase move or tail growth triggers one.
  */
 export function buildStatusCard(state: RunState, context: CardContext): { card: Schema2Card; hash: string } {
-  const { sessionLabel, displayThink, now, actions, preset, profileName, frozen } = context
+  const { sessionLabel, displayThink, now, actions, preset, profileName, cardIndex, frozen } = context
   const title = frozen ? endPhrase(state) : promptTitle(state)
-  const subtitle = cardSubtitle(sessionLabel, profileName)
+  const subtitle = cardSubtitle(sessionLabel, profileName, cardIndex)
   const template = frozen
     ? 'grey'
     : state.running

@@ -106,8 +106,6 @@ export interface RunState {
   rounds: number
   /** Settled rounds carried by the CURRENT accumulating card (rotation cap). */
   cardRounds: number
-  /** Turn-level round count when the current card started (card rounds renumber from 1). */
-  turnRoundBase: number
   /** Epoch ms when the CURRENT round started (turn start or the previous round's message). */
   roundStartedAt: number | undefined
   /** Duration of the round that just settled — the settled card's header reads it. */
@@ -131,12 +129,18 @@ export interface RunState {
    */
   userPrompt: string | undefined
   /**
-   * Every non-empty assistant reply of the current turn, in settlement order.
-   * Unlike `lastRoundText` (cleared per round) these survive to the end of
-   * the turn so one accumulating card can show every round in its own folded
-   * panel. `round` is the 1-based settlement count.
+   * Every settled round of the CURRENT card, in settlement order. Unlike
+   * `lastRoundText` (cleared per round) these survive to the end of the card
+   * so it can show every round in its own panel. `round` is the TURN-level
+   * settlement count (continuous across card rotations); `text` is empty for
+   * a pure-tool round, whose panel lists the tools settled in that round.
    */
-  roundReplies: readonly { readonly round: number; readonly text: string; readonly durationMs: number }[]
+  roundReplies: readonly {
+    readonly round: number
+    readonly text: string
+    readonly durationMs: number
+    readonly tools: readonly { readonly name: string; readonly ok: boolean; readonly durationMs: number }[]
+  }[]
   /** Epoch ms of the latest reasoning delta (the thinking phase marker). */
   thinkingSince: number | undefined
   /** Raw reasoning buffer (capped) — tail source when think display is on. */
@@ -214,7 +218,6 @@ export function initialRunState(toolDetail: ToolDetail = 'off'): RunState {
     lastError: undefined,
     rounds: 0,
     cardRounds: 0,
-    turnRoundBase: 0,
     roundStartedAt: undefined,
     lastRoundDurationMs: undefined,
     lastRoundFirstTokenMs: undefined,
@@ -264,7 +267,6 @@ function beginTurn(state: RunState, time: number): void {
   state.lastError = undefined
   state.rounds = 0
   state.cardRounds = 0
-  state.turnRoundBase = 0
   state.roundStartedAt = time
   state.lastRoundDurationMs = undefined
   state.lastRoundText = ''
@@ -316,18 +318,20 @@ function endTurn(state: RunState, time: number, reason: string): void {
  */
 export function finalReplyText(state: RunState): string {
   if (state.lastRoundText.trim() !== '') return state.lastRoundText
-  return state.roundReplies.at(-1)?.text ?? ''
+  // Empty-text rounds now occupy roundReplies too — skip them so a pure-tool
+  // final round never ships an empty final card.
+  return state.roundReplies.findLast(rep => rep.text.trim() !== '')?.text ?? ''
 }
 
 /** Cap on settled rounds one accumulating card carries before it rotates. */
 export const CARD_MAX_ROUNDS = 10
 
 /** Start a fresh accumulating card mid-turn: the new card shows only the
- * rounds settled from here on, numbered from 1. Turn-level state survives. */
+ * rounds settled from here on. Round numbers stay TURN-level (continuous
+ * across cards); only the per-card history and cap counter reset. */
 export function beginCard(state: RunState): void {
   state.cardRounds = 0
   state.roundReplies = []
-  state.turnRoundBase = state.rounds
 }
 
 export function beginRound(state: RunState): void {
@@ -659,15 +663,18 @@ export function foldBoundEvent(state: RunState, event: SessionEvent): RunState {
       state.lastRoundOutputTokens = outputTokensOf(event.data)
       state.roundStartedAt = event.time
       state.rounds += 1
-      // Record every non-empty reply for the accumulating card. Empty-text
-      // rounds (pure tool calls) are skipped — they have nothing to unfold.
-      if (text !== '') {
-        state.roundReplies = [...state.roundReplies, {
-          round: state.rounds - state.turnRoundBase,
-          text,
-          durationMs: state.lastRoundDurationMs,
-        }]
-      }
+      // Record EVERY settled round for the accumulating card — including
+      // pure-tool rounds with no text. Those panels list the tools settled
+      // in this round (name + outcome + duration); `round` is the turn-level
+      // count so numbering stays continuous across card rotations.
+      state.roundReplies = [...state.roundReplies, {
+        round: state.rounds,
+        text,
+        durationMs: state.lastRoundDurationMs,
+        tools: state.toolHistory.map(tool => ({
+          name: tool.name, ok: tool.ok, durationMs: tool.durationMs,
+        })),
+      }]
       // A landed message proves the request round-tripped — clear retry and
       // thinking markers (dsh emits no retry-cleared event).
       state.retries = 0
