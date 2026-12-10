@@ -2106,34 +2106,57 @@ export class FeishuBot {
   }
 
   /**
-   * Rotate the accumulating card mid-turn: freeze the current card grey in
-   * place (its history stays readable on the phone) and forget it, so the
-   * next settle opens a fresh card that CONTINUES the turn's round numbering
-   * (card 2 starts at Round 11). Triggered by the per-card round cap and by a
-   * settled ask on the bound session. Runs on the serial card chain.
+   * Rotate the accumulating card mid-turn: OPEN THE NEW CARD FIRST, then
+   * archive the old one grey (`📎 已归档`). The old behaviour froze the old card
+   * before the new one existed — the whole in-flight round had no live card,
+   * and the grey card still said "已结束" + "生成中", misleading the operator.
+   * The new card CONTINUES the turn's round numbering (card 2 starts at Round
+   * 11). Triggered by the per-card round cap and by a settled ask on the bound
+   * session. Runs on the serial card chain.
+   *
+   * If the new card cannot be sent, the old card stays LIVE (never archived)
+   * and the rotation state is rolled back: any reply folded during the await
+   * is carried over, and the next settle retries the rotation at the cap.
    */
   private async rotateCard(): Promise<void> {
     const chatId = this.store.get().lastChatId
-    const messageId = this.cardMessageId
-    if (chatId !== undefined && messageId !== undefined) {
-      const frozen = buildStatusCard(this.runState, {
-        sessionLabel: this.sessionLabel(),
-        displayThink: this.store.get().displayThink,
-        now: this.now(),
-        preset: this.sessionPreset(),
-        profileName: this.profileName,
-        cardIndex: this.cardIndex,
-        frozen: true,
-      })
-      // A failed freeze is tolerated: the old card keeps its last live
-      // content and is simply never patched again.
-      await this.lark.patchCard(messageId, frozen.card)
-    }
-    this.cardMessageId = undefined
-    this.cardHash = undefined
-    // The frozen card keeps its own index; the NEXT card gets the next one.
+    const oldMessageId = this.cardMessageId
+    const oldIndex = this.cardIndex
+    // Snapshot BEFORE any await. The archived card is built from the pre-card
+    // state (so it keeps this card's rounds); the reply/tool snapshots are
+    // restored on a failed rotation so a round folded mid-await is not lost.
+    const archived = buildStatusCard(this.runState, {
+      sessionLabel: this.sessionLabel(),
+      displayThink: this.store.get().displayThink,
+      now: this.now(),
+      preset: this.sessionPreset(),
+      profileName: this.profileName,
+      cardIndex: oldIndex,
+      archivedTo: oldIndex + 1,
+    }).card
+    const priorReplies = this.runState.roundReplies
+    const priorCardRounds = this.runState.cardRounds
+
     this.cardIndex += 1
     beginCard(this.runState)
+    await this.openCard()
+
+    // New card did not land (sendCard swallowed the error): keep the old card
+    // live, restore its state, and let the next settle retry. openCard leaves
+    // cardMessageId untouched on failure, so an unchanged id means rollback.
+    if (this.cardMessageId === undefined || this.cardMessageId === oldMessageId) {
+      this.cardIndex = oldIndex
+      this.runState.roundReplies = [...priorReplies, ...this.runState.roundReplies]
+      this.runState.cardRounds = priorCardRounds + this.runState.cardRounds
+      return
+    }
+
+    // New card is live — only NOW archive the old one. A failed patch is
+    // tolerated: the old card keeps its last live content and is never
+    // touched again (exactly the pre-existing freeze-failure behaviour).
+    if (chatId !== undefined && oldMessageId !== undefined) {
+      await this.lark.patchCard(oldMessageId, archived)
+    }
   }
 
   /**
@@ -2182,13 +2205,15 @@ export class FeishuBot {
       }
     }
     // Count this settlement against the live card; at the cap the card
-    // rotates (frozen grey) and the next settle opens a fresh card that
-    // continues the turn's round numbering. Rotation never ends the turn.
-    // Counting runs even without a chat (the cap still bounds what a
-    // late-opened card accumulates).
+    // rotates — the new card opens FIRST and the old one is then archived
+    // grey, and the new card continues the turn's round numbering. Rotation
+    // never ends the turn. Counting runs even without a chat (the cap still
+    // bounds what a late-opened card accumulates). beginRound runs before the
+    // rotation so the fresh card opens on a clean round (no carried-over
+    // in-flight tool/reasoning markers).
     this.runState.cardRounds += 1
-    if (this.runState.cardRounds >= CARD_MAX_ROUNDS) await this.rotateCard()
     beginRound(this.runState)
+    if (this.runState.cardRounds >= CARD_MAX_ROUNDS) await this.rotateCard()
   }
 
   /** turn/end: freeze the process card grey, then send the final card. */

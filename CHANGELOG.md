@@ -3,6 +3,15 @@
 All notable changes to dsh-feishu are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.21.3] - 2026-12-10
+
+### Fixed
+- **A card rotation now opens the NEW card before archiving the old one.** On the 10th settle (and on a settled ask) the old card used to be frozen grey first, and the replacement card only opened on the NEXT round's settlement — so the whole 11th round ran with no live card, while the grey card still read `❕ 已结束` next to `Round 11 · processing` and `（生成中）`, misleading the operator into thinking the turn had ended. The rotation now sends the fresh card first (blue, live, continuing the turn-level numbering — card 2 opens on Round 11) and only then archives the old one grey as a read-only record titled `📎 已归档 · 续见卡 N`, whose status line states the range it carried (`**Round 1–10**`) and carries no end phrase, no in-flight placeholder, no activity line and no buttons.
+- **A failed rotation no longer strands the turn.** If the new card cannot be sent, the old card stays LIVE (never archived), the card index rolls back, and any reply folded while the send was in flight is kept on the old card; the next settle retries the rotation. A failed archive patch is tolerated as before — the new card is live either way.
+
+### Tests
+- 656 unit tests pass (open-then-archive ordering, failed-send rollback, failed-archive tolerance, ask-settlement ordering, archived-card rendering guards added); clean typecheck and real-dsh boot smoke.
+
 ## [0.21.2] - 2026-12-10
 
 ### Changed

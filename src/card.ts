@@ -73,6 +73,13 @@ export interface CardContext {
   cardIndex?: number
   /** True for the turned-end process card frozen to grey (no stop button). */
   frozen?: boolean
+  /**
+   * Set on an old card archived by a mid-turn rotation: the number of the NEW
+   * card that continues this turn. Rendered grey with a `📎 已归档 · 续见卡 N`
+   * title — deliberately NOT an end phrase, because the turn is still running.
+   * Mutually exclusive with `frozen` (turn/end) in practice.
+   */
+  archivedTo?: number
 }
 
 /** Tail-line clip for the think tail inside the activity list. */
@@ -284,6 +291,20 @@ function endPhrase(state: RunState): string {
 }
 
 /**
+ * Status line for a card archived by a mid-turn rotation: the range of rounds
+ * this card carried (`**Round 1–10**`), or a single round when it held one.
+ * A card archived before any round settled on it has no range to state
+ * (undefined = no status line). Deliberately omits phase/elapsed/in-flight
+ * text — the archived card is a read-only record and must never look like a
+ * still-running or ended turn.
+ */
+function archivedStatusRange(state: RunState): string | undefined {
+  const first = state.roundReplies[0]?.round
+  if (first === undefined) return undefined
+  return first === state.rounds ? `**Round ${state.rounds}**` : `**Round ${first}–${state.rounds}**`
+}
+
+/**
  * One panel per settled round, in settlement order (old first). The LATEST
  * settled round ships expanded so the conclusion is readable without a tap;
  * every older round is collapsed. A pure-tool round (no text) gets a header
@@ -293,7 +314,7 @@ function endPhrase(state: RunState): string {
  * OLDEST panels drop. While the turn runs, a collapsed `（生成中）` placeholder
  * for the in-flight round is appended last; it vanishes at turn/end.
  */
-function roundPanels(state: RunState): Array<Record<string, unknown>> {
+function roundPanels(state: RunState, includeInFlight = true): Array<Record<string, unknown>> {
   const replies = state.roundReplies
   const capped = replies.map(rep => ({
     ...rep,
@@ -328,7 +349,7 @@ function roundPanels(state: RunState): Array<Record<string, unknown>> {
       elements: [{ tag: 'markdown', content: body }],
     }
   })
-  if (state.running) {
+  if (includeInFlight && state.running) {
     const tail = streamingTextTail(state)
     panels.push({
       tag: 'collapsible_panel',
@@ -555,16 +576,23 @@ function statsFooterElement(footer: string): Record<string, unknown> | undefined
 }
 
 /**
- * Build the single accumulating process card for the whole turn. The returned
- * hash covers every rendered string (header, status line, activity, panels,
- * footer) so the 5s beat skips a patch when nothing visible changed — while
- * any round settlement, phase move or tail growth triggers one.
+ * Build the accumulating process card for the current card of a turn. The
+ * returned hash covers every rendered string (header, status line, activity,
+ * panels, footer) so the 5s beat skips a patch when nothing visible changed —
+ * while any round settlement, phase move or tail growth triggers one.
+ * `frozen` renders the turn/end card (`✅ 完成`); `archivedTo` renders an OLD
+ * card retired by a mid-turn rotation as a read-only `📎 已归档` record — the
+ * turn is still running on the new card, so no end phrase and no "生成中".
  */
 export function buildStatusCard(state: RunState, context: CardContext): { card: Schema2Card; hash: string } {
-  const { sessionLabel, displayThink, now, actions, preset, profileName, cardIndex, frozen } = context
-  const title = frozen ? endPhrase(state) : promptTitle(state)
+  const { sessionLabel, displayThink, now, actions, preset, profileName, cardIndex, frozen, archivedTo } = context
+  const title = frozen
+    ? endPhrase(state)
+    : archivedTo !== undefined
+      ? `📎 已归档 · 续见卡 ${archivedTo}`
+      : promptTitle(state)
   const subtitle = cardSubtitle(sessionLabel, profileName, cardIndex)
-  const template = frozen
+  const template = frozen || archivedTo !== undefined
     ? 'grey'
     : state.running
       ? 'blue'
@@ -605,20 +633,25 @@ export function buildStatusCard(state: RunState, context: CardContext): { card: 
   // live think/tool activity pinned to the bottom (just above the footer) —
   // the activity moves every beat, so keeping it after the panels keeps the
   // settled history visually stable above it.
+  // An archived card states only the range of rounds it carried — never the
+  // live phase line (the turn runs on, but on the NEW card).
+  const archived = archivedTo !== undefined
+  const statusContent = archived ? archivedStatusRange(state) : markdown
   const elements: Array<Record<string, unknown>> = [
-    { tag: 'markdown', content: markdown },
-    ...roundPanels(state),
+    ...(statusContent === undefined ? [] : [{ tag: 'markdown', content: statusContent }]),
+    ...roundPanels(state, !archived),
     ...foldedPanels(state),
-    ...(activity === '' ? [] : [{ tag: 'markdown', content: activity }]),
+    ...(archived || activity === '' ? [] : [{ tag: 'markdown', content: activity }]),
   ]
   // `---` + stats is the card's closing markdown element — after all panels,
   // before the optional action button (buttons are their own element type).
   const footerElement = statsFooterElement(footer)
   if (footerElement !== undefined) elements.push(footerElement)
-  // A frozen end-of-turn card is read-only — never offer the stale stop
-  // gesture (the turn is over); buttons are added only for live cards.
-  if (!frozen && actions?.stop === true) elements.push(roundActionButton('stop'))
-  if (!frozen && actions?.continue === true) elements.push(roundActionButton('continue'))
+  // Frozen end-of-turn and archived mid-turn cards are read-only — never offer
+  // a stale stop/continue gesture; buttons are added only for live cards.
+  const live = !frozen && !archived
+  if (live && actions?.stop === true) elements.push(roundActionButton('stop'))
+  if (live && actions?.continue === true) elements.push(roundActionButton('continue'))
 
   const card: Schema2Card = {
     schema: '2.0',
