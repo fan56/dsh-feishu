@@ -102,9 +102,13 @@ export interface RunState {
   stopping: boolean
   /** Last request failure summary (agent/request-error), shown in the card. */
   lastError: string | undefined
-  /** assistant/message count within the current turn (the "rounds"). */
+  /**
+   * assistant/message count for the bound SESSION — a pure counter like think
+   * and tool counts, continuous across turns and card rotations. Only a run
+   * view reset (`/new`, `/resume` to another session) brings it back to 1.
+   */
   rounds: number
-  /** Settled rounds carried by the CURRENT accumulating card (rotation cap). */
+  /** LLM replies carried by the CURRENT card (rotation cap; see CARD_MAX_REPLIES). */
   cardRounds: number
   /** Epoch ms when the CURRENT round started (turn start or the previous round's message). */
   roundStartedAt: number | undefined
@@ -129,14 +133,15 @@ export interface RunState {
    */
   userPrompt: string | undefined
   /**
-   * Every settled round of the CURRENT card, in settlement order. Unlike
-   * `lastRoundText` (cleared per round) these survive to the end of the card
-   * so it can show every round in its own panel. `round` is the TURN-level
-   * settlement count (continuous across card rotations); `text` is empty for
-   * a pure-tool round, whose panel lists the tools settled in that round.
+   * Every LLM reply of the CURRENT card, in settlement order. Only rounds
+   * that landed non-empty assistant text occupy a panel — a pure-tool round
+   * only advances the `rounds` counter. `round` is the SESSION-level counter
+   * at settlement (continuous across turns and cards); `time` is the local
+   * epoch ms the reply landed, rendered as `HH:MM` at the panel's left edge.
    */
   roundReplies: readonly {
     readonly round: number
+    readonly time: number
     readonly text: string
     readonly durationMs: number
     readonly tools: readonly { readonly name: string; readonly ok: boolean; readonly durationMs: number }[]
@@ -255,8 +260,11 @@ export function initialRunState(toolDetail: ToolDetail = 'off'): RunState {
 
 /**
  * Per-turn reset. The route/window fields (provider, model, reasoningEffort,
- * contextWindow) are turn-INDEPENDENT — they describe the session's current
- * request route and survive across turns; only per-turn counters clear.
+ * contextWindow) AND the `rounds` counter are turn-INDEPENDENT — `rounds` is a
+ * session-level count (like tool calls), so a follow-up input starts the next
+ * turn at the SAME round number, never back at 1. Only a run view reset
+ * (`/new`, `/resume` to another session) zeroes it. Everything else here is
+ * genuinely per-turn and clears on turn/start.
  */
 function beginTurn(state: RunState, time: number): void {
   state.running = true
@@ -265,7 +273,6 @@ function beginTurn(state: RunState, time: number): void {
   state.turnEndReason = undefined
   state.stopping = false
   state.lastError = undefined
-  state.rounds = 0
   state.cardRounds = 0
   state.roundStartedAt = time
   state.lastRoundDurationMs = undefined
@@ -318,17 +325,19 @@ function endTurn(state: RunState, time: number, reason: string): void {
  */
 export function finalReplyText(state: RunState): string {
   if (state.lastRoundText.trim() !== '') return state.lastRoundText
-  // Empty-text rounds now occupy roundReplies too — skip them so a pure-tool
-  // final round never ships an empty final card.
+  // Only text-bearing rounds occupy roundReplies now — the last entry IS the
+  // last LLM reply. findLast stays defensive for hand-built test states.
   return state.roundReplies.findLast(rep => rep.text.trim() !== '')?.text ?? ''
 }
 
-/** Cap on settled rounds one accumulating card carries before it rotates. */
-export const CARD_MAX_ROUNDS = 10
+/** Cap on LLM replies one card carries before it rotates. Pure-tool rounds
+ * advance `rounds` but do NOT count here — a turn with a hundred tool rounds
+ * and two replies still leaves room for eight more replies on this card. */
+export const CARD_MAX_REPLIES = 10
 
-/** Start a fresh accumulating card mid-turn: the new card shows only the
- * rounds settled from here on. Round numbers stay TURN-level (continuous
- * across cards); only the per-card history and cap counter reset. */
+/** Start a fresh accumulating card: the new card shows only the replies
+ * settled from here on. Round numbers stay SESSION-level (continuous across
+ * turns and cards); only the per-card history and reply count reset. */
 export function beginCard(state: RunState): void {
   state.cardRounds = 0
   state.roundReplies = []
@@ -663,18 +672,21 @@ export function foldBoundEvent(state: RunState, event: SessionEvent): RunState {
       state.lastRoundOutputTokens = outputTokensOf(event.data)
       state.roundStartedAt = event.time
       state.rounds += 1
-      // Record EVERY settled round for the accumulating card — including
-      // pure-tool rounds with no text. Those panels list the tools settled
-      // in this round (name + outcome + duration); `round` is the turn-level
-      // count so numbering stays continuous across card rotations.
-      state.roundReplies = [...state.roundReplies, {
-        round: state.rounds,
-        text,
-        durationMs: state.lastRoundDurationMs,
-        tools: state.toolHistory.map(tool => ({
-          name: tool.name, ok: tool.ok, durationMs: tool.durationMs,
-        })),
-      }]
+      // Only a round that actually produced an LLM REPLY earns a panel.
+      // Tool-only rounds still advanced `rounds` above (so the counter keeps
+      // climbing) but leave no gap in the panels. `time` is the settlement
+      // wall clock, rendered as `HH:MM` at the panel title's left edge.
+      if (text !== '') {
+        state.roundReplies = [...state.roundReplies, {
+          round: state.rounds,
+          time: event.time,
+          text,
+          durationMs: state.lastRoundDurationMs,
+          tools: state.toolHistory.map(tool => ({
+            name: tool.name, ok: tool.ok, durationMs: tool.durationMs,
+          })),
+        }]
+      }
       // A landed message proves the request round-tripped — clear retry and
       // thinking markers (dsh emits no retry-cleared event).
       state.retries = 0

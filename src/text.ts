@@ -218,6 +218,14 @@ export function formatWhen(epochMs: number, now = Date.now()): string {
   return sameYear ? base : `${date.getFullYear()}-${base}`
 }
 
+/** Format an epoch-ms settlement time as a local `HH:MM` clock label — the
+ * left-edge timestamp on each LLM reply panel. Two-digit, zero-padded, 24h. */
+export function formatClock(epochMs: number): string {
+  const date = new Date(epochMs)
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${pad(date.getHours())}:${pad(date.getMinutes())}`
+}
+
 // ------------------------------------------------------- mojibake repair --
 
 /**

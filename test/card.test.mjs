@@ -186,13 +186,15 @@ test('reply panels are in settlement order (old first), latest expanded, titled 
   assert.equal(ps[0].elements[0].content, 'reply number 1\nsecond line 1')
 })
 
-test('panel body repairs mojibake and closes a dangling code fence; title clips to 48 chars', () => {
+test('panel body repairs mojibake and closes a dangling code fence; title clips with a clock prefix', () => {
   const state = repliedState(2, { text: i => i === 1 ? '很高兴见到你 ðŸ˜Š' : '```ts\nconst x = ' + 'y'.repeat(60) })
   const card = buildStatusCard(state, { sessionLabel: 'x', displayThink: false, now: 5000 }).card
   const ps = panels(card)
   assert.match(ps[0].elements[0].content, /很高兴见到你 😊/)
   assert.ok(ps[1].elements[0].content.endsWith('\n```')) // synthetic closer
-  assert.ok(ps[1].header.title.content.length <= 48 + 20) // clipped + prefix
+  // Title = **HH:MM** · **Round N** · duration · <=48-char clipped preview.
+  assert.match(ps[1].header.title.content, /^\*\*\d{2}:\d{2}\*\* · \*\*Round 2\*\* · /)
+  assert.ok(ps[1].header.title.content.length <= 48 + 40) // preview + fixed prefix
 })
 
 test('panel budget: per-panel 4000 chars and total 18000 — oldest panels dropped with a notice', () => {
@@ -201,11 +203,11 @@ test('panel budget: per-panel 4000 chars and total 18000 — oldest panels dropp
   const elements = card.body.elements
   const notice = elements.find(el => typeof el.content === 'string' && el.content.includes('更早'))
   assert.ok(notice)
-  assert.match(notice.content, /更早 \d+ 轮（已省略）/)
+  assert.match(notice.content, /更早 \d+ 条回复（已省略）/)
   const ps = panels(card)
   assert.ok(ps.length < 6)
   for (const p of ps) assert.ok(p.elements[0].content.length <= 4000 + 30) // truncation notice
-  // The newest round is always kept (the last panel is the `（生成中）`
+  // The newest reply is always kept (the last panel is the `（生成中）`
   // placeholder because the turn is still running).
   assert.match(ps.at(-2).header.title.content, /Round 6/)
   assert.match(ps.at(-1).header.title.content, /（生成中）/)
@@ -216,7 +218,7 @@ test('panel budget: per-panel 4000 chars and total 18000 — oldest panels dropp
   assert.equal(panels(ended).at(-1).expanded, true)
 })
 
-test('empty-text rounds get a panel whose body lists the tools settled in that round', () => {
+test('pure-tool rounds take no panel — only the LLM reply is rendered; the counter still climbs', () => {
   const state = initialRunState()
   foldBoundEvent(state, event('turn/start', { turn: 1 }, 1000, 1))
   foldBoundEvent(state, event('tool/call', { callId: 'c1', name: 'bash', arguments: '' }, 1100, 2))
@@ -228,12 +230,14 @@ test('empty-text rounds get a panel whose body lists the tools settled in that r
   foldBoundEvent(state, event('turn/end', { reason: { kind: 'completed' } }, 3100, 8))
   const card = buildStatusCard(state, { sessionLabel: 'x', displayThink: false, now: 3000 }).card
   const ps = panels(card)
-  assert.equal(ps.length, 2)
-  assert.match(ps[0].header.title.content, /Round 1.*🔧 bash, read/)
-  assert.match(ps[0].elements[0].content, /🔧 bash · ✔ 0s/)
-  assert.match(ps[0].elements[0].content, /🔧 read · ✘ 0s/)
-  assert.equal(ps[0].expanded, false)
-  assert.equal(ps[1].expanded, true)
+  // One panel for the single LLM reply at Round 2; the pure-tool Round 1 has
+  // no panel. The reply title carries its settlement clock at the left edge.
+  assert.equal(ps.length, 1)
+  assert.match(ps[0].header.title.content, /^\*\*\d{2}:\d{2}\*\* · \*\*Round 2\*\* · /)
+  assert.match(ps[0].elements[0].content, /^done$/)
+  assert.equal(ps[0].expanded, true)
+  // The round counter reached 2 even though only one panel exists.
+  assert.equal(state.rounds, 2)
 })
 
 test('subagent and Todo sections render as collapsed panels after the round panels', () => {
@@ -273,13 +277,13 @@ test('stats footer is the LAST markdown element behind a divider (no Round repea
   assert.ok(hash.includes('🧠 high'))
 })
 
-test('frozen process card: grey header, end phrase title, no action button, panels retained', () => {
+test('frozen process card: GREEN header on success, end phrase title, no action button, panels retained', () => {
   const state = repliedState(2)
   foldBoundEvent(state, event('turn/end', { turn: 1, reason: { kind: 'completed' } }, 4000, 20))
   const card = buildStatusCard(state, {
     sessionLabel: 'x', displayThink: false, now: 4000, frozen: true, actions: { stop: true },
   }).card
-  assert.equal(card.header.template, 'grey')
+  assert.equal(card.header.template, 'green') // completed = green, no longer grey
   assert.equal(card.header.title.content, '✅ 完成')
   assert.equal(panels(card).length, 2)
   assert.ok(!card.body.elements.some(el => el.tag === 'button'))
@@ -321,9 +325,12 @@ test('archived card status: a single-round card states one round; an empty card 
   assert.ok(!JSON.stringify(none).includes('（生成中）'))
 })
 
-test('template colors follow the end reason: green / red / grey', () => {
+test('template colors follow the end reason: green / red / yellow / grey', () => {
   const ctx = { sessionLabel: 'x', displayThink: false, now: 4000 }
-  for (const [reason, template] of [['completed', 'green'], ['error', 'red'], ['aborted', 'red']]) {
+  for (const [reason, template] of [
+    ['completed', 'green'], ['error', 'red'], ['blocked', 'red'],
+    ['max-tokens', 'yellow'], ['aborted', 'grey'],
+  ]) {
     const state = repliedState(1)
     foldBoundEvent(state, event('turn/end', { turn: 1, reason: { kind: reason } }, 4000, 20))
     assert.equal(buildStatusCard(state, ctx).card.header.template, template)

@@ -81,19 +81,22 @@ test('latest user prompt and every non-empty round reply survive across rounds',
   beginRound(state)
   assert.equal(state.userPrompt, 'course corrected')
   assert.equal(state.roundReplies.length, 1)
-  assert.deepEqual(state.roundReplies[0], { round: 1, text: 'first reply', durationMs: 500, tools: [] })
-  // Empty-text (pure tool) rounds now occupy a reply entry too; the counter
-  // advances for both, and the entries keep the turn-level round number.
+  assert.deepEqual(state.roundReplies[0], { round: 1, time: 1500, text: 'first reply', durationMs: 500, tools: [] })
+  // Empty-text (pure tool) rounds advance the counter but take NO reply panel.
   foldBoundEvent(state, event('assistant/message', { message: { content: [] } }, 1800, 7))
   foldBoundEvent(state, event('assistant/message', { message: { content: [{ type: 'text', text: 'second reply' }] } }, 2100, 8))
   foldBoundEvent(state, event('turn/end', { turn: 1, reason: { kind: 'completed' } }, 2200, 9))
-  assert.equal(state.rounds, 3)
-  assert.deepEqual(state.roundReplies.map(r => r.round), [1, 2, 3])
-  assert.deepEqual(state.roundReplies.map(r => r.text), ['first reply', '', 'second reply'])
-  assert.deepEqual(state.roundReplies.map(r => r.durationMs), [500, 300, 300])
-  // The NEXT turn clears both fields.
+  assert.equal(state.rounds, 3) // counter climbed through the empty round
+  // Only the two text replies occupy panels; the empty round left no gap.
+  assert.deepEqual(state.roundReplies.map(r => r.round), [1, 3])
+  assert.deepEqual(state.roundReplies.map(r => r.text), ['first reply', 'second reply'])
+  assert.deepEqual(state.roundReplies.map(r => r.time), [1500, 2100])
+  assert.deepEqual(state.roundReplies.map(r => r.durationMs), [500, 300])
+  // The NEXT turn clears the per-turn fields but NOT the session-level round
+  // counter — a follow-up input starts at Round 4, never back at Round 1.
   foldBoundEvent(state, event('turn/start', { turn: 2 }, 3000, 10))
   assert.equal(state.userPrompt, undefined)
+  assert.equal(state.rounds, 3) // survives turn/start
   assert.deepEqual(state.roundReplies, [])
 })
 
@@ -107,7 +110,9 @@ test('turn/start resets every per-turn field', () => {
   foldBoundEvent(state, event('turn/start', { turn: 2 }, 2000, 6))
 
   assert.equal(state.running, true)
-  assert.equal(state.rounds, 0)
+  // `rounds` is a SESSION-level counter (like tool calls): turn/start no
+  // longer resets it, so the second turn starts at the round it reached.
+  assert.equal(state.rounds, 1)
   assert.equal(state.currentTool, undefined)
   assert.equal(state.todo, undefined)
   assert.equal(state.toolHistory.length, 0)
@@ -610,6 +615,44 @@ test('a name-bearing tool-call run counts as the first token at time0', () => {
   assert.equal(state.lastRoundFirstTokenMs, 50) // 1050 - 1000
 })
 
+test('round counter is session-level: it keeps climbing across turns, never back to 1', () => {
+  const state = initialRunState()
+  let seq = 1
+  let time = 1000
+  // Three separate turns, two replies each. Turns 2/3 are follow-up inputs
+  // (turn/start) — the round counter must NOT restart at each one.
+  for (let turn = 1; turn <= 3; turn++) {
+    foldBoundEvent(state, event('turn/start', { turn }, time, seq++))
+    for (let r = 0; r < 2; r++) {
+      time += 1000
+      foldBoundEvent(state, event('assistant/message', { message: { content: [{ type: 'text', text: `t${turn}r${r}` }] } }, time, seq++))
+    }
+    foldBoundEvent(state, event('turn/end', { turn, reason: { kind: 'completed' } }, time + 100, seq++))
+    time += 500
+  }
+  assert.equal(state.rounds, 6) // 2 per turn × 3 turns
+  // A run view reset (/new, /resume) is the ONLY thing that zeroes it.
+  const fresh = initialRunState()
+  assert.equal(fresh.rounds, 0)
+})
+
+test('twenty pure-tool rounds and two replies: counter reaches 22 but only 2 reply panels', () => {
+  const state = initialRunState()
+  foldBoundEvent(state, event('turn/start', { turn: 1 }, 1000, 1))
+  let seq = 2
+  let time = 1100
+  for (let i = 0; i < 20; i++) {
+    foldBoundEvent(state, event('assistant/message', { message: { content: [] } }, time, seq++))
+    time += 100
+  }
+  foldBoundEvent(state, event('assistant/message', { message: { content: [{ type: 'text', text: 'first' }] } }, time, seq++))
+  time += 100
+  foldBoundEvent(state, event('assistant/message', { message: { content: [{ type: 'text', text: 'second' }] } }, time, seq++))
+  assert.equal(state.rounds, 22)
+  assert.equal(state.roundReplies.length, 2)
+  assert.deepEqual(state.roundReplies.map(r => r.round), [21, 22])
+})
+
 test('beginCard starts a fresh card mid-turn: round numbers continue, turn still running', () => {
   const state = initialRunState()
   foldBoundEvent(state, event('turn/start', { turn: 1 }, 1000, 1))
@@ -627,20 +670,21 @@ test('beginCard starts a fresh card mid-turn: round numbers continue, turn still
   assert.equal(state.rounds, 3)
 })
 
-test('a pure-tool round keeps its tools snapshot on the reply entry; finalReplyText skips empty text', () => {
+test('a pure-tool round takes no panel but still advances the counter; finalReplyText skips empty text', () => {
   const state = initialRunState()
   foldBoundEvent(state, event('turn/start', { turn: 1 }, 1000, 1))
   foldBoundEvent(state, event('tool/call', { callId: 'c1', name: 'bash', arguments: '' }, 1100, 2))
   foldBoundEvent(state, event('tool/result', { callId: 'c1', isError: false }, 1300, 3))
   foldBoundEvent(state, event('assistant/message', { message: { content: [] } }, 1400, 4))
-  assert.deepEqual(state.roundReplies[0], {
-    round: 1, text: '', durationMs: 400,
-    tools: [{ name: 'bash', ok: true, durationMs: 200 }],
-  })
+  // No text → no reply entry. The round counter still moved to 1.
+  assert.equal(state.roundReplies.length, 0)
+  assert.equal(state.rounds, 1)
   assert.equal(finalReplyText(state), '')
   foldBoundEvent(state, event('assistant/message', { message: { content: [{ type: 'text', text: 'the answer' }] } }, 2000, 5))
   assert.equal(finalReplyText(state), 'the answer')
   // A trailing empty round after an earlier answer falls back to that answer.
   foldBoundEvent(state, event('assistant/message', { message: { content: [] } }, 2100, 6))
+  assert.equal(state.rounds, 3)
+  assert.equal(state.roundReplies.length, 1)
   assert.equal(finalReplyText(state), 'the answer')
 })

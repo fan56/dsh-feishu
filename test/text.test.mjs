@@ -3,6 +3,7 @@ import { test } from 'node:test'
 import {
   clipLine,
   closeOpenFence,
+  formatClock,
   formatDuration,
   formatWhen,
   lastNonBlankLine,
@@ -189,6 +190,12 @@ test('formatWhen drops the year only when it matches now', () => {
   assert.equal(formatWhen(sameYear, now), '08-23 09:05')
   const otherYear = new Date('2024-08-23T09:05:00').getTime()
   assert.equal(formatWhen(otherYear, now), '2024-08-23 09:05')
+})
+
+test('formatClock renders a local zero-padded 24h HH:MM', () => {
+  assert.equal(formatClock(new Date('2026-12-11T09:05:00').getTime()), '09:05')
+  assert.equal(formatClock(new Date('2026-12-11T14:23:00').getTime()), '14:23')
+  assert.equal(formatClock(new Date('2026-12-11T00:07:00').getTime()), '00:07')
 })
 
 test('truncateBody keeps a fitting body verbatim (trimmed)', () => {
