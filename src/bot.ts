@@ -208,6 +208,15 @@ interface PendingAsk {
   readonly sourceLabel?: string
   /** Set once the 🔕 mute tap patched the card — guards duplicate patches. */
   muted?: boolean
+  /**
+   * Set once a TERMINAL path (submit / dismiss / abort / dispose) owns the
+   * card's close (terminal patch + recall). Separate from `settled` because
+   * the race gate and the card-close gate are different concerns; together
+   * they make every close path idempotent even when two fire in the same tick.
+   */
+  cardClosed?: boolean
+  /** Terminal card cached when settled before the send landed (see closeAskCard). */
+  terminalCard?: ReturnType<typeof buildAskCard>
 }
 
 /** The operator open_id a card.action payload carries, when well-formed. */
@@ -598,7 +607,7 @@ export class FeishuBot {
     // the race promise is allowed to settle later from downstream.
     for (const [questionId, entry] of [...this.pendingAsks]) {
       this.pendingAsks.delete(questionId)
-      this.patchAskCard(entry, buildAskDismissedCard(entry.questions, 'cancelled', ''))
+      this.closeAskCard(entry, buildAskDismissedCard(entry.questions, 'cancelled', ''))
       entry.reject(new UserQuestionError('dsh-feishu is unloading — the ask was discarded', 'ASK_ABORTED'))
     }
     this.selectors.cancelAll('dsh-feishu disposed')
@@ -2766,15 +2775,21 @@ export class FeishuBot {
       this.askRequestIds.set(request, questionId)
       request.signal?.addEventListener('abort', () => {
         if (!this.pendingAsks.delete(questionId)) return
-        this.patchAskCard(entry, buildAskDismissedCard(entry.questions, 'cancelled', ''))
+        this.closeAskCard(entry, buildAskDismissedCard(entry.questions, 'cancelled', ''))
         this.rotateOnAskSettle(entry)
         entry.reject(new UserQuestionError('ask_user_question was aborted before the user answered', 'ASK_ABORTED'))
       }, { once: true })
       void this.chain(async () => {
         const messageId = await this.lark.sendCard(chatId, buildAskCard(entry.questions, questionId, entry.sourceLabel))
         if (!this.pendingAsks.has(questionId)) {
-          // Aborted while the send was in flight — dismiss the stray card.
-          if (messageId !== undefined) await this.lark.patchCard(messageId, buildAskDismissedCard(entry.questions, 'cancelled', ''))
+          // Settled (abort / dismiss / dispose) while the send was in flight —
+          // the messageId only exists NOW. closeAskCard cached the correct
+          // terminal card (with the real elsewhere/abort reason); close it
+          // using the same recall||patch helper so no stray card is left.
+          if (messageId !== undefined) {
+            const fallback = buildAskDismissedCard(entry.questions, 'cancelled', '')
+            await this.closeCardMessage(messageId, entry.terminalCard ?? fallback)
+          }
           return
         }
         if (messageId === undefined) {
@@ -2799,7 +2814,7 @@ export class FeishuBot {
   private dismissAskEntry(entry: PendingAsk, by: string): void {
     if (entry.settled || !this.pendingAsks.delete(entry.questionId)) return
     entry.settled = true
-    this.patchAskCard(entry, buildAskDismissedCard(entry.questions, 'elsewhere', by))
+    this.closeAskCard(entry, buildAskDismissedCard(entry.questions, 'elsewhere', by))
     this.rotateOnAskSettle(entry)
     entry.reject(new UserQuestionError(`answered on ${by} before the phone submitted`, 'ANSWERED_ELSEWHERE'))
   }
@@ -2813,10 +2828,55 @@ export class FeishuBot {
     void this.chain(() => this.rotateCard())
   }
 
-  /** Best-effort terminal patch of an ask card. */
-  private patchAskCard(entry: PendingAsk, card: ReturnType<typeof buildAskCard>): void {
-    if (entry.messageId === undefined) return
-    void this.chain(() => this.lark.patchCard(entry.messageId!, card))
+  /**
+   * Close a card message for good: recall it first so it stops occupying the
+   * bottom of the operator's chat; if the recall is unavailable or refused
+   * (expired window / already gone / outage / old gateway), degrade to a
+   * terminal patch so the card is left visibly settled and non-interactive.
+   * ONE RTT on the success path (no green→gone flicker), never throws into the
+   * card chain. Every remote call is independently guarded — a throwing
+   * patchCard never skips a pending recall and vice versa.
+   */
+  private async closeCardMessage(messageId: string, terminalCard: ReturnType<typeof buildAskCard>): Promise<void> {
+    if (await this.recallCard(messageId)) return
+    try {
+      await this.lark.patchCard(messageId, terminalCard)
+    } catch (error) {
+      this.ctx.logger.warn('dsh-feishu: terminal card patch failed for %s: %o', messageId, error)
+    }
+  }
+
+  /**
+   * Close an ask card for good, idempotently: `cardClosed` guards duplicate
+   * closes from concurrent settle paths (submit + dismiss + abort + dispose,
+   * repeated router settled()). If the card was settled before its send
+   * landed (messageId still undefined), cache the terminal card on the entry
+   * so the in-flight branch can close it the moment the messageId arrives —
+   * without losing the `elsewhere`/`by` reason to a hardcoded 'cancelled'.
+   */
+  private closeAskCard(entry: PendingAsk, card: ReturnType<typeof buildAskCard>): void {
+    if (entry.cardClosed === true) return
+    entry.cardClosed = true
+    if (entry.messageId === undefined) {
+      entry.terminalCard = card
+      return
+    }
+    void this.chain(() => this.closeCardMessage(entry.messageId!, card))
+  }
+
+  /**
+   * Recall a card only when the gateway exposes the capability (optional
+   * LarkGateway.deleteCard; older gateways/mocks degrade to the terminal
+   * patch). Never throws; false on refusal or absence.
+   */
+  private async recallCard(messageId: string): Promise<boolean> {
+    if (typeof this.lark.deleteCard !== 'function') return false
+    try {
+      return await this.lark.deleteCard(messageId)
+    } catch (error) {
+      this.ctx.logger.warn('dsh-feishu: card recall failed for %s: %o', messageId, error)
+      return false
+    }
   }
 
   /**
@@ -3083,9 +3143,18 @@ export class FeishuBot {
       return
     }
     this.pendingAsks.delete(parsed.questionId)
+    if (entry.cardClosed !== true) {
+      entry.cardClosed = true
+      if (entry.messageId === undefined) {
+        entry.terminalCard = buildAskAnsweredCard(entry.questions, result.answers)
+      }
+    }
+    // Closes the card (recall || terminal answer patch) then resolves and
+    // rotates — all on the SAME chain task, so the answer's continuation reads
+    // only after the card is gone. closeCardMessage never throws.
     void this.chain(async () => {
       if (entry.messageId !== undefined) {
-        await this.lark.patchCard(entry.messageId, buildAskAnsweredCard(entry.questions, result.answers))
+        await this.closeCardMessage(entry.messageId, entry.terminalCard ?? buildAskAnsweredCard(entry.questions, result.answers))
       }
       entry.resolve({ answers: result.answers })
       // Same-chain rotation (already inside chain — never re-enqueue). The

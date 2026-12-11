@@ -656,6 +656,38 @@ test('client: the rendered page carries role=switch controls with aria-checked',
   assert.ok(checked.includes(true) && checked.includes(false), 'both states render')
 })
 
+test('client: standalone main panel gets the bounded-scroll class; Plugins row does not', async () => {
+  const { captured } = loadClient()
+  const ctx = fakeCtx()
+  const { api, render } = makeReact()
+  const factoryResult = captured.registrations[0].factory(() => api)
+  factoryResult.apply(ctx)
+  await settle()
+  const Page = ctx.recorded.components.main
+  const mainActions = ctx.recorded.registrations.find((entry) => entry.name === 'main').inject()
+  const rowActions = ctx.recorded.registrations.find((entry) => entry.name === 'plugins.row.config').inject()
+  assert.equal(mainActions.standalone, true, 'main panel injects standalone=true')
+  assert.notEqual(rowActions.standalone, true, 'row config must NOT inject standalone')
+  assert.match(source, /\.fsr-page-standalone\{[^}]*overflow-y:auto/, 'CSS rule exists')
+  assert.match(source, /\.fsr-page-standalone>\*\{flex-shrink:0\}/, 'children do not shrink')
+
+  const renderPage = (actions) => {
+    const tree = render(Page, {
+      t: translatorOf(ctx), view: 'page',
+      rpc: actions.rpc, describe: actions.describe,
+      setKey: actions.setKey, clearKey: actions.clearKey,
+      formSource: ctx.formSource, ...('standalone' in actions ? { standalone: actions.standalone } : {}),
+    })
+    return collect(tree, (node) => node.type === 'div' && String(node.props?.className ?? '').startsWith('fsr-page'))
+  }
+  await settle()
+  const standalonePages = renderPage(mainActions)
+  assert.ok(standalonePages.length >= 1)
+  assert.ok(standalonePages.every((n) => n.props.className.includes('fsr-page-standalone')), 'standalone page carries the scroll class')
+  const rowPages = renderPage(rowActions)
+  assert.ok(rowPages.every((n) => !n.props.className.includes('fsr-page-standalone')), 'row page stays plain')
+})
+
 test('client: the page calls feishu/upgrade once on mount and shows the upgrade chip', async () => {
   const { captured } = loadClient()
   const ctx = fakeCtx()

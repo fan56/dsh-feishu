@@ -1,6 +1,6 @@
 /**
  * Client (browser) half of `@aiwayds/dsh-feishu` — the plugin settings page
- * (0.23.0).
+ * (0.23.1).
  *
  * The host half runs the Lark bot and serves five routes at
  * `/api/feishu/{status,unbind,reconnect,config/write,upgrade}` (see
@@ -404,6 +404,13 @@ void (function feishuPanel() {
   /** Scoped stylesheet; text/borders read host theme tokens. */
   const CSS = `
 .fsr-page{display:flex;flex-direction:column;gap:16px;color:var(--dsw-alias-label-primary);font-size:13px;line-height:20px}
+/* The standalone main panel is a flex child of the host's bounded main
+ * column. Without a constrained height the page grows past the viewport and
+ * the host (overflow:hidden) clips its lower rows — the config forms below
+ * the fold are unreachable. Bound it to the panel and scroll INSIDE it. The
+ * Plugins row page keeps the plain fsr-page class (its own host scrolls). */
+.fsr-page-standalone{box-sizing:border-box;flex:1 1 0%;min-height:0;overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain}
+.fsr-page-standalone>*{flex-shrink:0}
 .fsr-header{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap}
 .fsr-h1{margin:0;font-size:16px;font-weight:600}
 .fsr-version{display:flex;flex-direction:column;align-items:flex-end;gap:4px}
@@ -1184,6 +1191,11 @@ void (function feishuPanel() {
         // anysearch/orchestrator precedent: `props.describe`, `props.setKey`),
         // not delivered as a nested `actions` object.
         const rpc = typeof props.rpc === 'function' ? props.rpc : undefined
+        // The standalone `main` panel opts into the bounded scroll container;
+        // the Plugins row page (same component) does not — that host scrolls.
+        const pageClass = props.standalone === true
+          ? 'fsr-page fsr-page-standalone'
+          : 'fsr-page'
         const actions = typeof props.describe === 'function'
           ? { describe: props.describe, setKey: props.setKey, clearKey: props.clearKey }
           : undefined
@@ -1206,7 +1218,7 @@ void (function feishuPanel() {
         try {
           const value = snapshot === undefined || snapshot.value === undefined ? {} : snapshot.value
         const refOf = (key, fallback) => String(configValueOf(snapshot, status, key) ?? value[key] ?? fallback)
-          return h('div', { className: 'fsr-page' },
+          return h('div', { className: pageClass },
             h(PageHeader, { t: tBound, rpc, version: status === null ? undefined : status.version }),
             rpc === undefined
               ? h('p', { className: 'fsr-status' }, tBound('rpcUnavailable'))
@@ -1343,7 +1355,7 @@ void (function feishuPanel() {
           name: 'main',
           key: PANEL_ID,
           locale: NS,
-          inject: () => ({ ...actions, formSource: formSourceFace }),
+          inject: () => ({ ...actions, formSource: formSourceFace, standalone: true }),
         }, RowPage))
 
         // Sidebar entry — ALWAYS registered unless the live `navbarEntry`
