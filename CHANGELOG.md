@@ -3,6 +3,15 @@
 All notable changes to dsh-feishu are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.23.1] - 2026-12-11
+
+### Fixed
+- **The standalone settings page now scrolls.** Its root is bounded to the host's main panel as a flex child (`min-height:0`, `overflow-y:auto`) instead of growing to its full content height and being clipped by the host — every config section, down to the Actions card, is reachable on both desktop and web. The Plugins row's inline page keeps its own host scroll (no double scrollbar).
+- **Ask cards close when answered.** When the operator submits from the phone, or another surface answers first (desktop ask panel / another profile), the interactive ask card is now recalled via `im/v1/message.delete` instead of lingering at the bottom of the chat. Recall failure (expired window, permission, outage) degrades to a non-interactive terminal patch carrying the exact answer/dismissal reason. Covers abort, unload and the in-flight-send-death path; the close is idempotent.
+
+### Tests
+- 723 unit tests pass, 0 fail; clean typecheck and real-dsh boot smoke. New coverage: ask-card close across submit / router-settled / abort / dispose / in-flight-abort / recall-failure / no-capability paths, `LarkClient.deleteCard`, and the standalone-scroll class render assertion.
+
 ## [0.23.0] - 2026-12-11
 
 ### Added

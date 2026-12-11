@@ -224,8 +224,8 @@ test('ask: downstream wins while the card send is in flight → grey card, next(
   resolveSend('m1')
   await tick()
   assert.deepEqual(await pending, DOWN)
-  assert.ok(patches.some(p => p.id === 'm1' && JSON.stringify(p.card).includes('取消')),
-    'the in-flight card is patched grey once its messageId lands')
+  assert.ok(patches.some(p => p.id === 'm1' && /取消|收起/.test(JSON.stringify(p.card))),
+    'the in-flight card is closed (recall or terminal grey patch) once its messageId lands')
 
   const questionId = sends[0].body.elements[0].elements.at(-1).value.question_id
   bot.onCardAction({

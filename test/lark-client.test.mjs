@@ -309,3 +309,38 @@ test('LarkClient.connectionStatus also accepts a getConnectionStatus-only handle
   assert.equal(status.reconnectAttempts, 9)
   assert.deepEqual(Object.keys(status).sort(), ['reconnectAttempts', 'since', 'state'])
 })
+
+// ------------------------------------------------------- LarkClient.deleteCard --
+
+test('deleteCard returns true on a zero-code success body and calls im.message.delete with the message path', async () => {
+  const errors = []
+  const client = new LarkClient({
+    appId: 'cli_test', appSecret: 'secret', domain: 'feishu',
+    onError: (what, error) => errors.push([what, error]),
+    sleep: async () => {},
+  })
+  let seen
+  ;(client.client.im.message).delete = async (payload) => { seen = payload; return { code: 0 } }
+  assert.equal(await client.deleteCard('om_ask_1'), true)
+  assert.deepEqual(seen, { path: { message_id: 'om_ask_1' } })
+  assert.deepEqual(errors, [])
+})
+
+test('deleteCard returns false (never throws) on a business error or a thrown SDK fault', async () => {
+  const errors = []
+  const client = new LarkClient({
+    appId: 'cli_test', appSecret: 'secret', domain: 'feishu',
+    onError: (what, error) => errors.push([what, error]),
+    sleep: async () => {},
+  })
+  ;(client.client.im.message).delete = async () => ({ code: 230002, msg: 'expired' })
+  assert.equal(await client.deleteCard('om_ask_1'), false)
+  assert.equal(errors.length, 1)
+  assert.equal(errors[0][0], 'delete-card')
+  assert.ok(errors[0][1] instanceof FeishuApiError)
+
+  ;(client.client.im.message).delete = async () => { throw new Error('socket hang up') }
+  assert.equal(await client.deleteCard('om_ask_2'), false)
+  assert.equal(errors.length, 2)
+  assert.equal(errors[1][0], 'delete-card')
+})

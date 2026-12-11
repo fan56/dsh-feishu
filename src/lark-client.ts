@@ -27,6 +27,9 @@ export interface LarkGateway {
   sendText(chatId: string, text: string): Promise<string | undefined>
   sendCard(chatId: string, card: AnyCard): Promise<string | undefined>
   patchCard(messageId: string, card: AnyCard): Promise<boolean>
+  /** Recall a bot message (im/v1/message.delete); false on any failure.
+   *  Optional capability: gateways without it degrade to the terminal patch. */
+  deleteCard?(messageId: string): Promise<boolean>
   react(messageId: string, emojiType: string): Promise<void>
   /** Download one image resource; undefined on failure (best-effort). */
   downloadImage(messageId: string, imageKey: string): Promise<Uint8Array | undefined>
@@ -555,6 +558,27 @@ export class LarkClient implements LarkGateway {
       return true
     } catch (error) {
       this.onError('patch-card', error)
+      return false
+    }
+  }
+
+  /**
+   * Recall a bot message via im/v1/message.delete. Best-effort: a failure
+   * (expired recall window, message already gone, permission, outage) is
+   * reported to onError and returned as false — the caller degrades to the
+   * terminal-card patch, and a Lark outage never breaks the ask's card chain.
+   * The SDK's non-zero-code bodies are normalized to FeishuApiError by
+   * requestFeishu, so a fulfilled error envelope is caught here too.
+   */
+  async deleteCard(messageId: string): Promise<boolean> {
+    try {
+      await requestFeishu(
+        () => this.client.im.message.delete({ path: { message_id: messageId } }),
+        { sleep: this.sleep },
+      )
+      return true
+    } catch (error) {
+      this.onError('delete-card', error)
       return false
     }
   }
