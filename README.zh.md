@@ -277,6 +277,21 @@ dsh plugin --profile <name> remove @aiwayds/dsh-feishu
 - turn 切换瞬间 todos 可能短暂显示为全部未勾选——执行者的下一个 todo/write 到达后即恢复
 - `Review N/10` 的分母按循环默认上限 10 渲染（角色记录不携带循环配置的实际上限）
 
+### 配置页（desktop 与 web）
+
+插件在**左侧导航栏注册一个独立配置页，与 Plugins 同级**（入口「飞书机器人」）；
+Plugins 页里的配置行入口保留，渲染的是同一个页面。页面上：
+
+- **每个配置键都能改**，且每个键都带一句解释。十个运行参数改完即生效；
+  `mode`、`domain`、`stateScope`、`operators`、`appIdRef`、`appSecretRef`
+  写入 profile 配置并重连机器人（带「会重连机器人」标记）；明文 `appId` /
+  `appSecret` 键只读——凭据请在「应用凭据」区块写入凭据服务；
+- 页头显示**当前版本与最新版本**，带「检查更新」与二次确认的「升级」按钮：升级会在
+  profile 目录内精确 pin 到新版本，完成后提示重启 dsh；
+- **连接状态**卡片显示飞书长连接状态、重连次数、最近错误与绑定会话。
+
+只有 `navbarEntry: hide` 才会隐藏侧栏入口。
+
 ## ⚙️ 配置参考（`config:` 块）
 
 | key | 默认 | 说明 |
@@ -289,6 +304,8 @@ dsh plugin --profile <name> remove @aiwayds/dsh-feishu
 | `resumeListStyle` | `"auto"` | `/resume` 列表：`auto`/`table`/`list` |
 | `backgroundPush` | `"off"` | 手机未绑定会话的完成推送（发到最后活跃的聊天）：`off` / `cron`（带 cron 投递或子代理结算通知的回合）/ `all`（所有回合结束）。环境变量覆盖：`DSH_FEISHU_BACKGROUND_PUSH` |
 | `roundButtons` | `"off"` | `on` 在运行中的过程卡加 ⛔ 停止按钮；冻结的结束卡永不渲染按钮；`off` 过程卡也无按钮——停止走 `/stop` 命令（自带确认卡）。环境变量覆盖：`DSH_FEISHU_ROUND_BUTTONS` |
+| `navbarEntry` | `"show"` | 左侧导航栏配置入口显隐：`show` 总是显示 / `hide` 总是隐藏 / `auto` 等同 `show`（可热改） |
+| `stateScope` | `"shared"` | 状态文件作用域：`shared` 用单一 `~/.dsh/dsh-feishu-state.json` / `isolated` 每个 dsh profile 一份；启动时决定，非 volatile |
 | `appIdRef` / `appSecretRef` | `DSH_FEISHU_APP_ID/SECRET` | credentials ref 名 |
 
 凭证解析优先级：patch 明文 > 环境变量 `DSH_FEISHU_APP_ID/SECRET` > credentials 服务。

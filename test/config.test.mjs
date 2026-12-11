@@ -1,6 +1,14 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { resolveConfig } from '../lib/config.js'
+import {
+  Config,
+  NON_VOLATILE_KEYS,
+  PLAIN_SECRET_KEYS,
+  REF_NAME_PATTERN,
+  VOLATILE_KEYS,
+  resolveConfig,
+  validateConfigWrite,
+} from '../lib/config.js'
 
 test('defaults apply for an empty config', () => {
   const resolved = resolveConfig({}, {})
@@ -165,4 +173,72 @@ test('resolveConfig swaps invalid ref names (host credentials grammar) for the d
   const resolved = resolveConfig({ appIdRef: 'dsh-feishu-app-id', appSecretRef: 'dsh-feishu-app-secret' })
   assert.equal(resolved.appIdRef, 'DSH_FEISHU_APP_ID')
   assert.equal(resolved.appSecretRef, 'DSH_FEISHU_APP_SECRET')
+})
+
+// ------------------------------------------------ navbarEntry + write policy --
+
+test('navbarEntry defaults to show in both the schema and resolveConfig', () => {
+  // Volatile slots mount as live refs; the schema default is read via get().
+  assert.equal(Config({}).navbarEntry.get(), 'show')
+  assert.equal(resolveConfig({}, {}).navbarEntry, 'show')
+  assert.equal(resolveConfig({ navbarEntry: 'auto' }, {}).navbarEntry, 'auto')
+  assert.equal(resolveConfig({ navbarEntry: 'hide' }, {}).navbarEntry, 'hide')
+  assert.throws(() => resolveConfig({ navbarEntry: 'always' }, {}), /navbarEntry/)
+})
+
+test('VOLATILE_KEYS / NON_VOLATILE_KEYS / PLAIN_SECRET_KEYS are disjoint and cover all 18 schema keys', () => {
+  const schemaKeys = Object.keys(Config({}))
+  const all = [...VOLATILE_KEYS, ...NON_VOLATILE_KEYS, ...PLAIN_SECRET_KEYS]
+  assert.equal(schemaKeys.length, 18)
+  assert.equal(new Set(all).size, all.length, 'a key must not belong to two policy sets')
+  assert.deepEqual([...all].sort(), [...schemaKeys].sort())
+})
+
+test('validateConfigWrite accepts every non-volatile key with a valid value', () => {
+  const valid = {
+    mode: 'on',
+    domain: 'feishu',
+    operators: ['ou_a'],
+    stateScope: 'shared',
+    appIdRef: 'DSH_FEISHU_APP_ID',
+    appSecretRef: 'MY_CUSTOM_SECRET',
+  }
+  assert.deepEqual([...NON_VOLATILE_KEYS].sort(), Object.keys(valid).sort())
+  for (const key of NON_VOLATILE_KEYS) {
+    assert.equal(validateConfigWrite(key, valid[key]), undefined, `valid ${key} must be writable`)
+  }
+  // The other enum branches are legal too.
+  assert.equal(validateConfigWrite('mode', 'off'), undefined)
+  assert.equal(validateConfigWrite('domain', 'lark'), undefined)
+  assert.equal(validateConfigWrite('stateScope', 'isolated'), undefined)
+  assert.equal(validateConfigWrite('operators', []), undefined)
+})
+
+test('validateConfigWrite rejects volatile keys, plaintext secrets, and unknown keys', () => {
+  for (const key of VOLATILE_KEYS) {
+    assert.match(validateConfigWrite(key, 'x') ?? '', /volatile/, `${key} is volatile`)
+  }
+  for (const key of PLAIN_SECRET_KEYS) {
+    assert.match(validateConfigWrite(key, 'x') ?? '', /plaintext secret/, `${key} is a secret`)
+  }
+  assert.match(validateConfigWrite('typoKey', 'x') ?? '', /unknown config key/)
+  assert.match(validateConfigWrite('', 'x') ?? '', /unknown config key/)
+})
+
+test('validateConfigWrite rejects invalid enum values, operator lists, and ref names', () => {
+  const invalid = [
+    ['mode', 'loud'], ['mode', undefined],
+    ['domain', 'feishu-cn'], ['domain', 1],
+    ['stateScope', 'global'], ['stateScope', null],
+    ['operators', 'ou_a'], ['operators', ''], ['operators', ['ou_a', '']], ['operators', [1]],
+    ['appIdRef', ''], ['appIdRef', '1REF'], ['appIdRef', 'bad-ref'], ['appIdRef', 'has space'],
+    ['appSecretRef', 'REF.X'], ['appSecretRef', 42],
+  ]
+  for (const [key, value] of invalid) {
+    assert.notEqual(validateConfigWrite(key, value), undefined, `${key}=${JSON.stringify(value)} must be rejected`)
+  }
+  assert.equal(REF_NAME_PATTERN.test('DSH_FEISHU_APP_ID'), true)
+  assert.equal(REF_NAME_PATTERN.test('_ref1'), true)
+  assert.equal(REF_NAME_PATTERN.test('1ref'), false)
+  assert.equal(REF_NAME_PATTERN.test('dsh-feishu'), false)
 })

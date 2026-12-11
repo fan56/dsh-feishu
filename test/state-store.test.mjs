@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
-import { mkdtemp, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { StateStore } from '../lib/state-store.js'
+import { STATE_FILENAME, StateStore, resolveStatePath } from '../lib/state-store.js'
 
 /** A printf-style logger double recording every formatted line. */
 function spyLogger() {
@@ -244,4 +244,87 @@ test('askSilent defaults to false, round-trips update+persist, and an absent key
   await legacyStore.ready()
   assert.equal(legacyStore.get().askSilent, false)
   assert.equal(legacyStore.get().boundSessionId, 'sess-x')
+})
+
+// -------------------------------------------------------------- stateScope --
+
+test('resolveStatePath: shared scope always resolves under the dsh home', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'dsh-feishu-home-'))
+  // profileContext.dir is present on purpose: shared must ignore it.
+  const ctx = {
+    inject() {},
+    profileContext: { home, dir: join(home, 'profiles', 'web') },
+  }
+  assert.equal(resolveStatePath(ctx, 'shared'), join(home, STATE_FILENAME))
+})
+
+test('resolveStatePath: isolated scope resolves under profileContext.dir', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'dsh-feishu-home-'))
+  const profileDir = join(home, 'profiles', 'web')
+  const ctx = { inject() {}, profileContext: { home, dir: profileDir } }
+  assert.equal(resolveStatePath(ctx, 'isolated'), join(profileDir, STATE_FILENAME))
+  assert.notEqual(resolveStatePath(ctx, 'isolated'), resolveStatePath(ctx, 'shared'))
+})
+
+test('resolveStatePath: isolated without a usable profileContext.dir degrades to the shared path', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'dsh-feishu-home-'))
+  const previous = process.env.DSH_HOME
+  process.env.DSH_HOME = home
+  try {
+    // No profileContext at all → shared home path (never the real ~/.dsh).
+    const bare = { inject() {} }
+    assert.equal(resolveStatePath(bare, 'isolated'), join(home, STATE_FILENAME))
+    assert.equal(resolveStatePath(bare, 'isolated'), resolveStatePath(bare, 'shared'))
+    // profileContext present but an empty dir degrades the same way.
+    const emptyDir = { inject() {}, profileContext: { home, dir: '' } }
+    assert.equal(resolveStatePath(emptyDir, 'isolated'), join(home, STATE_FILENAME))
+  } finally {
+    if (previous === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = previous
+  }
+})
+
+test('StateStore(stateScope: isolated) uses the profile path and never absorbs legacy or shared state', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'dsh-feishu-home-'))
+  const profileDir = join(home, 'profiles', 'web')
+  await mkdir(profileDir, { recursive: true })
+  // A legacy document in BOTH directories must not leak into the isolated store.
+  await writeFile(join(home, 'settings.yaml.imported'), [
+    'dsh-feishu:',
+    '  boundSessionId: sess-shared-legacy',
+  ].join('\n'))
+  await writeFile(join(profileDir, 'settings.yaml.imported'), [
+    'dsh-feishu:',
+    '  boundSessionId: sess-profile-legacy',
+  ].join('\n'))
+  const logger = spyLogger()
+  const ctx = { inject() {}, profileContext: { home, dir: profileDir }, logger }
+  const store = new StateStore(ctx, { stateScope: 'isolated' })
+  await store.ready()
+  assert.equal(store.get().boundSessionId, undefined, 'an isolated store starts empty')
+  assert.deepEqual(logger.lines.info, [])
+  assert.deepEqual(logger.lines.warn, [])
+  assert.equal(existsSync(join(profileDir, STATE_FILENAME)), false)
+
+  // Writes land in the profile dir, not the shared home.
+  await store.update({ boundSessionId: 'sess-profile' })
+  const onDisk = JSON.parse(await readFile(join(profileDir, STATE_FILENAME), 'utf8'))
+  assert.equal(onDisk.boundSessionId, 'sess-profile')
+  assert.equal(existsSync(join(home, STATE_FILENAME)), false, 'the shared state file is untouched')
+})
+
+test('StateStore(stateScope: shared) uses the dsh home path and still absorbs legacy state', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'dsh-feishu-home-'))
+  const profileDir = join(home, 'profiles', 'web')
+  await mkdir(profileDir, { recursive: true })
+  await writeFile(join(home, 'settings.yaml.imported'), [
+    'dsh-feishu:',
+    '  boundSessionId: sess-shared-legacy',
+  ].join('\n'))
+  const ctx = { inject() {}, profileContext: { home, dir: profileDir } }
+  const store = new StateStore(ctx, { stateScope: 'shared' })
+  await store.ready()
+  assert.equal(store.get().boundSessionId, 'sess-shared-legacy')
+  assert.equal(existsSync(join(home, STATE_FILENAME)), true)
+  assert.equal(existsSync(join(profileDir, STATE_FILENAME)), false)
 })

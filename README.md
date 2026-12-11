@@ -296,6 +296,25 @@ Known tradeoffs:
 - At the instant a turn switches, the todos may briefly render all-unchecked — the executor's next todo/write snapshot restores them
 - The `Review N/10` denominator renders against the loop's default cap of 10 (the role record doesn't carry the loop's configured cap)
 
+### Settings page (desktop and web)
+
+The plugin contributes a **standalone settings page to the left navigation bar, at the
+same level as Plugins** (entry 「飞书机器人」 / "Feishu Bot"). The Plugins-page row entry
+is kept and renders the same page. On it:
+
+- **every configuration key is editable**, and every key carries a one-line explanation.
+  The ten hot-applied keys take effect immediately; `mode`, `domain`, `stateScope`,
+  `operators`, `appIdRef` and `appSecretRef` are written to the profile config and
+  reconnect the bot (badged 「会重连机器人」). The plaintext `appId` / `appSecret` keys
+  are read-only — write credentials in the 「应用凭据」 section instead;
+- the header shows the **current version and the latest version**, with 「检查更新」 and
+  a two-click 「升级」 that pins the newer version inside the profile directory and asks
+  you to restart dsh afterwards;
+- the **connection card** shows the Lark long-connection state, reconnect attempts, the
+  last error, and the bound session.
+
+The sidebar entry is hidden only by `navbarEntry: hide`.
+
 ## ⚙️ Configuration (`config:` block)
 
 | key | default | description |
@@ -311,6 +330,8 @@ Known tradeoffs:
 | `toolDetail` | `"off"` | Tool-argument digest on the activity line of the process card: `off` keeps the name-only line; `brief` folds the raw arguments JSON to one clipped line (80 chars); `full` keeps the multi-line shape, clipped at 600 chars. Env override: `DSH_FEISHU_TOOL_DETAIL` |
 | `askRace` | `true` | Race the Feishu ask/approval card against the downstream (GUI) surface for bound sessions: the first answer wins and the loser's card is withdrawn; `false` restores the legacy tail-registered, claim-and-consume behaviour byte-for-byte. Env override: `DSH_FEISHU_ASK_RACE` |
 | `askRouterTakeover` | `false` | Escape hatch for an unpatched `dsh-ask-router`: when an `askSurfaces` service is present and `askRace` is on, `true` skips `router.register` and races on the standalone waterfall instead, so the two never stack a second card; `false` keeps today's router path. Env override: `DSH_FEISHU_ASK_ROUTER_TAKEOVER` |
+| `navbarEntry` | `"show"` | Sidebar settings-entry visibility: `show` always shows it, `hide` always hides it, `auto` behaves like `show` (hot-applied) |
+| `stateScope` | `"shared"` | State-file scope: `shared` keeps the single `~/.dsh/dsh-feishu-state.json`; `isolated` uses one state file per dsh profile. Decided at startup (non-volatile) |
 | `appIdRef` / `appSecretRef` | `DSH_FEISHU_APP_ID/SECRET` | credentials ref names |
 
 Credential resolution order: plaintext in patch > `DSH_FEISHU_APP_ID/SECRET` env

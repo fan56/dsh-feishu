@@ -24,10 +24,13 @@
  * @module @aiwayds/dsh-feishu/panel-rpc
  */
 
+import { validateConfigWrite } from './config.ts'
+import type { PanelConnection } from './lark-client.ts'
+
 /** Path prefix of the panel routes. */
 export const PANEL_API_PREFIX = '/api/feishu'
 /** Endpoints the panel serves, in registration order. */
-export const PANEL_ENDPOINTS = ['status', 'unbind', 'reconnect'] as const
+export const PANEL_ENDPOINTS = ['status', 'unbind', 'reconnect', 'config/write', 'upgrade'] as const
 
 /** Operator accounting handed back by `status`. */
 export interface OperatorCounts {
@@ -53,13 +56,23 @@ export interface CredentialStatus {
 
 /** `status` payload — the runtime card's whole dataset. */
 export interface PanelStatus {
+  /** Installed plugin version, for the settings page's version chip. */
+  version: string
+  /** WebSocket lifecycle snapshot; presence only, never a secret. */
+  connection: PanelConnection
   armed: boolean
   mode: 'on' | 'off'
   domain: 'feishu' | 'lark'
   /** True when the bot armed with an empty admin list (pairing mode). */
   pairingMode: boolean
+  /** Fully usable: armed, both credentials present, and ≥1 effective operator. */
+  configured: boolean
   operators: OperatorCounts
   credentials: CredentialStatus
+  /** Which state-store scope the host is running with. */
+  stateScope: 'shared' | 'isolated'
+  /** Resolved state-store path for that scope. */
+  statePath: string
   boundSessionId: string | undefined
   lastChatId: string | undefined
   ts: number
@@ -86,6 +99,21 @@ export interface PanelRpcDeps {
   getLastChatId(): string | undefined
   /** Whether the bot is armed right now. */
   isArmed(): boolean
+  /** State-store scope and resolved path (the host half owns resolution). */
+  getStateInfo(): { scope: 'shared' | 'isolated'; path: string }
+  /** Installed plugin version (may be '' when the manifest is unreadable). */
+  getVersion(): string
+  /** WebSocket lifecycle snapshot for the version/connection chip. */
+  getConnection(): PanelConnection
+  /** The plugin's host entry (`ctx.fiber.entry`), target of a config edit. */
+  getConfigEntry(): unknown
+  /**
+   * Wrap `ctx.configEditor.edit`. Absence is a structured refusal, not a
+   * failure of the other four endpoints.
+   */
+  editConfig?(entry: unknown, change: (current: Record<string, unknown>) => Record<string, unknown>): Promise<void>
+  /** Delegate the upgrade chip's check/run action to the upgrade service. */
+  upgrade(action: 'check' | 'run', target?: string): Promise<unknown>
   /** Unbind: clear the persisted bound session and release the binder. */
   unbind(): Promise<void>
   /** Force reconnect: dispose the running bot and try to arm again. */
@@ -137,7 +165,7 @@ export function parseClientRequestFallback(raw: unknown, expectedMethod: string)
   }
 }
 
-async function parseClientRequest(raw: unknown, expectedMethod: string, onFallback?: (message: string) => void): Promise<{ success: boolean; data?: { type: 'client-request'; rpcId: string; method: string; payload: unknown } }> {
+export async function parseClientRequest(raw: unknown, expectedMethod: string, onFallback?: (message: string) => void): Promise<{ success: boolean; data?: { type: 'client-request'; rpcId: string; method: string; payload: unknown } }> {
   const schema = await loadClientRequestSchema()
   if (schema === undefined) {
     if (onFallback) onFallback('clientRequestSchema 不可用，feishu 面板路由启用结构化兜底校验')
@@ -173,16 +201,21 @@ export async function buildStatus(deps: PanelRpcDeps): Promise<PanelStatus> {
   const credentials = await deps.getCredentials()
   const boundSessionId = deps.getBoundSessionId()
   const armed = deps.isArmed()
+  const state = deps.getStateInfo()
+  const effective = effectiveOperatorsOf(ops)
   return {
+    version: deps.getVersion(),
+    connection: deps.getConnection(),
     armed,
     mode: cfg.mode,
     domain: cfg.domain,
     pairingMode: armed && ops.paired.length === 0 && ops.config.length === 0 && ops.env.length === 0,
+    configured: armed && credentials.appIdConfigured === true && credentials.appSecretConfigured === true && effective.length > 0,
     operators: {
       config: [...ops.config],
       paired: [...ops.paired],
       env: [...ops.env],
-      effective: effectiveOperatorsOf(ops),
+      effective,
     },
     credentials: {
       appIdConfigured: credentials.appIdConfigured,
@@ -191,6 +224,8 @@ export async function buildStatus(deps: PanelRpcDeps): Promise<PanelStatus> {
       appSecretRef: cfg.appSecretRef,
       source: credentials.source,
     },
+    stateScope: state.scope,
+    statePath: state.path,
     boundSessionId,
     lastChatId: deps.getLastChatId(),
     ts: (deps.now ?? Date.now)(),
@@ -238,6 +273,51 @@ export function registerPanelRpc(ctx: {
       }
       const outcome = await deps.reconnect()
       return { ok: true, armed: outcome.armed, detail: outcome.detail, status: await buildStatus(deps) }
+    },
+
+    'config/write': async (payload) => {
+      if (!isRecord(payload)) {
+        throw new PanelRpcError('invalid_input', 'config/write 需要 { key, value }')
+      }
+      const keys = Object.keys(payload)
+      if (keys.length !== 2 || !keys.includes('key') || !keys.includes('value')) {
+        throw new PanelRpcError('invalid_input', 'config/write 只接受 { key, value }')
+      }
+      const { key, value } = payload
+      if (typeof key !== 'string' || key.trim() === '') {
+        throw new PanelRpcError('invalid_input', 'config/write 需要非空字符串 key')
+      }
+      // Volatile keys ride the host's live config projection and plaintext
+      // secrets ride the credentials service — neither is editable here.
+      const rejection = validateConfigWrite(key, value)
+      if (rejection !== undefined) throw new PanelRpcError('invalid_input', rejection)
+      if (typeof deps.editConfig !== 'function') {
+        throw new PanelRpcError('config_editor_unavailable', 'config editor unavailable')
+      }
+      const entry = deps.getConfigEntry()
+      if (entry === undefined || entry === null) {
+        throw new PanelRpcError('config_editor_unavailable', 'config entry unavailable')
+      }
+      await deps.editConfig(entry, current => ({ ...current, [key]: value }))
+      return { ok: true, key, value, reload: true }
+    },
+
+    upgrade: async (payload) => {
+      if (!isRecord(payload)) throw new PanelRpcError('invalid_input', 'upgrade 需要 { action }')
+      const keys = Object.keys(payload)
+      const { action, target } = payload
+      let parsed: { action: 'check'; target?: undefined } | { action: 'run'; target: string }
+      if (action === 'check' && keys.length === 1) {
+        parsed = { action: 'check' }
+      } else if (action === 'run' && keys.length === 2 && typeof target === 'string' && target.trim() !== '') {
+        parsed = { action: 'run', target: target.trim() }
+      } else {
+        throw new PanelRpcError('invalid_input', 'upgrade action 必须是 check 或 run + target')
+      }
+      if (typeof deps.upgrade !== 'function') {
+        throw new PanelRpcError('upgrade_unavailable', 'upgrade service unavailable')
+      }
+      return deps.upgrade(parsed.action, parsed.target)
     },
   }
   for (const endpoint of PANEL_ENDPOINTS) {

@@ -43,6 +43,31 @@ export type BridgedLogLevel = 'debug' | 'warn' | 'error'
 /** Sink that receives bridged SDK log lines (wired to the plugin's logger). */
 export type LarkLogSink = (level: BridgedLogLevel, message: string) => void
 
+/** Lifecycle states surfaced on the settings page's connection chip. */
+export type LarkConnectionState = 'idle' | 'connecting' | 'connected' | 'reconnecting' | 'failed' | 'unknown'
+
+/**
+ * Connection snapshot carried by the panel's `status` route. Presence only —
+ * never a credential, token, or raw SDK error object.
+ */
+export interface PanelConnection {
+  state: LarkConnectionState
+  reconnectAttempts: number
+  lastConnectTime?: number
+  nextConnectTime?: number
+  lastError?: string
+  /** ms timestamp of the most recent observed state transition. */
+  since: number
+}
+
+/** Structural subset an injected WS handle may report directly. */
+export interface LarkWsConnectionStatus {
+  state: LarkConnectionState
+  reconnectAttempts?: number
+  lastConnectTime?: number
+  nextConnectTime?: number
+}
+
 /**
  * The dispatcher's notice for events without a registered handler (read
  * receipts, reaction events, …) — expected traffic, not worth a warn.
@@ -199,6 +224,8 @@ export interface LarkClientOptions {
 export interface LarkWsHandle {
   start(): Promise<void>
   close(): void
+  /** Optional lifecycle snapshot; absent on old SDKs/handles degrades to 'unknown'. */
+  connectionStatus?(): LarkWsConnectionStatus
 }
 
 /**
@@ -228,6 +255,99 @@ function patchCardFrames(ws: unknown, onLog?: LarkLogSink): void {
     }
     return orig.call(ws, data)
   }
+}
+
+/** States the SDK's `getConnectionStatus()` is known to report. */
+const SDK_CONNECTION_STATES: ReadonlySet<string> = new Set([
+  'idle', 'connecting', 'connected', 'reconnecting', 'failed',
+])
+
+/** Clip an arbitrary thrown value into a short, safe, user-facing string. */
+function errorTextOf(error: unknown): string {
+  try {
+    const raw = error instanceof Error ? error.message : String(error)
+    const flat = String(raw).replace(/\s+/g, ' ').trim()
+    if (flat === '') return 'unknown error'
+    return flat.length > 300 ? `${flat.slice(0, 300)}…` : flat
+  } catch {
+    return 'unknown error'
+  }
+}
+
+/** Mutable connection state shared by the SDK callbacks and the handle snapshot. */
+export interface ConnectionTracker {
+  /** Live object (callbacks mutate it in place); take {@link snapshot} to hand out. */
+  readonly status: PanelConnection
+  onReady(): void
+  onReconnecting(): void
+  onReconnected(): void
+  /** SDK connect failure: record the error AND mark the state 'failed'. */
+  onError(error: unknown): void
+  /** WS-level error from an injected handle: record only, no state invention. */
+  recordError(error: unknown): void
+  /** Defensive copy for the wire. */
+  snapshot(): PanelConnection
+}
+
+/**
+ * Create the mutable status object behind the WS lifecycle callbacks. It
+ * starts at 'unknown' with no error — an SDK without any of these APIs must
+ * degrade to exactly that, never to a fabricated 'idle'/'failed'.
+ */
+export function createConnectionTracker(now: () => number = Date.now): ConnectionTracker {
+  const status: PanelConnection = { state: 'unknown', reconnectAttempts: 0, since: now() }
+  const transition = (state: LarkConnectionState): void => {
+    status.state = state
+    status.since = now()
+  }
+  const recordError = (error: unknown): void => {
+    status.lastError = errorTextOf(error)
+    status.since = now()
+  }
+  const connected = (): void => {
+    status.lastConnectTime = now()
+    status.lastError = undefined
+    status.reconnectAttempts = 0
+    transition('connected')
+  }
+  return {
+    status,
+    onReady: connected,
+    onReconnecting: () => transition('reconnecting'),
+    onReconnected: connected,
+    onError: error => {
+      recordError(error)
+      transition('failed')
+    },
+    recordError,
+    snapshot: () => ({ ...status }),
+  }
+}
+
+/**
+ * Pure merge of an optional SDK lifecycle snapshot with the callback-tracked
+ * state. Unknown/missing SDK fields are ignored; a missing snapshot leaves the
+ * tracked state (including its initial 'unknown') untouched. No field is ever
+ * copied from a raw SDK object without a type check.
+ */
+export function mergeConnectionStatus(sdk: unknown, tracked: PanelConnection): PanelConnection {
+  const out: PanelConnection = { ...tracked }
+  if (sdk !== null && typeof sdk === 'object') {
+    const raw = sdk as Record<string, unknown>
+    if (typeof raw.state === 'string' && SDK_CONNECTION_STATES.has(raw.state)) {
+      out.state = raw.state as LarkConnectionState
+    }
+    if (typeof raw.reconnectAttempts === 'number' && Number.isFinite(raw.reconnectAttempts)) {
+      out.reconnectAttempts = raw.reconnectAttempts
+    }
+    if (typeof raw.lastConnectTime === 'number' && Number.isFinite(raw.lastConnectTime)) {
+      out.lastConnectTime = raw.lastConnectTime
+    }
+    if (typeof raw.nextConnectTime === 'number' && Number.isFinite(raw.nextConnectTime)) {
+      out.nextConnectTime = raw.nextConnectTime
+    }
+  }
+  return out
 }
 
 function defaultWsFactory(
@@ -260,6 +380,11 @@ function defaultWsFactory(
       },
     })
   }
+  // SDK lifecycle callbacks are optional (structural): they mirror the state
+  // into one mutable object, and never let a user callback break the SDK's
+  // internal state machine. The SDK reports counts via getConnectionStatus;
+  // our callback object owns `since` and `lastError`.
+  const tracker = createConnectionTracker()
   const ws = new lark.WSClient({
     appId: options.appId,
     appSecret: options.appSecret,
@@ -267,11 +392,35 @@ function defaultWsFactory(
     loggerLevel: lark.LoggerLevel.warn,
     logger: sdkLogger,
     autoReconnect: true,
+    onReady: () => {
+      try { tracker.onReady() } catch { /* a status read must never break the WS */ }
+    },
+    onError: error => {
+      try { tracker.onError(error) } catch { /* onError is a sink: never throw */ }
+      try { onError('ws-connect', error) } catch { /* caller sink is also a sink */ }
+    },
+    onReconnecting: () => {
+      try { tracker.onReconnecting() } catch { /* contained */ }
+    },
+    onReconnected: () => {
+      try { tracker.onReconnected() } catch { /* contained */ }
+    },
   })
   patchCardFrames(ws, options.onLog)
   return {
     start: () => ws.start({ eventDispatcher: dispatcher }),
     close: () => ws.close({ force: true }),
+    connectionStatus: () => {
+      const withStatus = ws as lark.WSClient & { getConnectionStatus?: () => unknown }
+      if (typeof withStatus.getConnectionStatus !== 'function') return tracker.snapshot()
+      let sdk: unknown
+      try {
+        sdk = withStatus.getConnectionStatus()
+      } catch {
+        sdk = undefined
+      }
+      return mergeConnectionStatus(sdk, tracker.snapshot())
+    },
   }
 }
 
@@ -282,11 +431,21 @@ export class LarkClient implements LarkGateway {
   private readonly onError: LarkErrorSink
   private readonly sleep: ((ms: number) => Promise<void>) | undefined
   private readonly wsFactory: (options: LarkClientOptions, onMessage: (data: unknown) => void, onError: LarkErrorSink) => LarkWsHandle
+  private readonly status: ConnectionTracker
   private ws: LarkWsHandle | undefined
 
   constructor(options: LarkClientOptions) {
     this.options = options
-    this.onError = options.onError ?? (() => {})
+    // The caller's sink is unchanged, but WS-level errors also land in the
+    // connection status's lastError so the panel can show WHY a connect failed.
+    const sink = options.onError ?? (() => {})
+    this.onError = (what, error) => {
+      if (what.startsWith('ws-') || what === 'event-handler' || what === 'card-action-handler') {
+        try { this.status.recordError(error) } catch { /* sink: never throw */ }
+      }
+      try { sink(what, error) } catch { /* sink: never throw */ }
+    }
+    this.status = createConnectionTracker()
     this.sleep = options.sleep
     this.wsFactory = options.wsFactory ?? defaultWsFactory
     this.client = new lark.Client({
@@ -313,6 +472,35 @@ export class LarkClient implements LarkGateway {
       this.onError('ws-close', error)
     }
     this.ws = undefined
+  }
+
+  /**
+   * Snapshot for the panel's status route. An SDK handle that reports its own
+   * lifecycle maps its state/counts; otherwise the callback-tracked state is
+   * used (starting at 'unknown' when the SDK has no lifecycle APIs at all).
+   */
+  connectionStatus(): PanelConnection {
+    const base = this.status.snapshot()
+    const handle = this.ws as (LarkWsHandle & { getConnectionStatus?: () => unknown }) | undefined
+    let reported: unknown
+    if (handle?.connectionStatus !== undefined) {
+      try {
+        reported = handle.connectionStatus()
+      } catch {
+        reported = undefined
+      }
+    } else if (typeof handle?.getConnectionStatus === 'function') {
+      try {
+        reported = handle.getConnectionStatus()
+      } catch {
+        reported = undefined
+      }
+    } else {
+      return base
+    }
+    const merged = mergeConnectionStatus(reported, base)
+    if (merged.lastError === undefined && base.lastError !== undefined) merged.lastError = base.lastError
+    return merged
   }
 
   async sendText(chatId: string, text: string): Promise<string | undefined> {
