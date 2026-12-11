@@ -189,6 +189,23 @@ jobs:
             echo "::warning::publish errored but may have landed (npm's known lost-response mode) — the verify step decides"
             exit 0
           fi
+          if [ "${PUB_RC}" -ne 0 ] && printf '%s' "$PUB_OUT" | grep -qiE "TLOG_CREATE_ENTRY_ERROR|transparency log"; then
+            # npmjs's transparency log has returned 500s for minutes at a
+            # time (2026-12-11 dsh-feishu 0.23.0). A provenance failure is
+            # an infra error, not a package error: retry the SAME tarball
+            # without provenance so the release is not held hostage. The
+            # verify step is the only acceptance signal either way.
+            echo "::warning::provenance transparency log failed — retrying publish without --provenance"
+            set +e
+            PUB_OUT="$(npm publish --access public --tag "$NPM_TAG" 2>&1)"
+            PUB_RC=$?
+            set -e
+            printf '%s\n' "$PUB_OUT"
+            if [ "${PUB_RC}" -ne 0 ] && printf '%s' "$PUB_OUT" | grep -qiE "cannot publish over the previously published versions|E404|E403"; then
+              echo "::warning::publish errored but may have landed — the verify step decides"
+              exit 0
+            fi
+          fi
           exit "${PUB_RC}"
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
