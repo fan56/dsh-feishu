@@ -101,7 +101,7 @@ import {
   backfillRouteFromLog,
   beginCard,
   beginRound,
-  CARD_MAX_ROUNDS,
+  CARD_MAX_REPLIES,
   foldBoundEvent,
   foldBoundStreamChunk,
   foldChildEvent,
@@ -296,6 +296,8 @@ export class FeishuBot {
   private cardHash: string | undefined
   /** 1-based index of the current accumulating card, bumped on each rotation. */
   private cardIndex = 1
+  /** Whether any card has landed since the binding (first turn stays card 1). */
+  private cardOpened = false
   /** Session id whose route facts were already backfilled from its log. */
   private routeBackfilledFor: string | undefined
   /** Live ask-user questions keyed by the card's question id. */
@@ -1849,7 +1851,21 @@ export class FeishuBot {
     if (boundId !== undefined && sessionId === boundId) {
       foldBoundEvent(this.runState, event)
       if (event.type === 'turn/start') {
-        void this.chain(() => this.openCard())
+        // One card per turn (confirmed design): the previous turn's card is
+        // left frozen in chat as its record. The NEW card continues the
+        // SESSION-level round counter (beginTurn no longer zeroes it) and its
+        // subtitle bumps to `· 卡 N` so the two turns are distinguishable.
+        void this.chain(async () => {
+          // The very first turn of a binding opens card 1; every later turn
+          // (and any turn after a rotation) continues on the next card.
+          if (this.cardOpened) this.cardIndex += 1
+          this.cardOpened = true
+          this.runState.cardRounds = 0
+          this.runState.roundReplies = []
+          this.cardMessageId = undefined
+          this.cardHash = undefined
+          await this.openCard()
+        })
       } else if (event.type === 'assistant/message') {
         void this.chain(() => this.settleRound())
       } else if (event.type === 'turn/end') {
@@ -2042,6 +2058,7 @@ export class FeishuBot {
     if (messageId !== undefined) {
       this.cardMessageId = messageId
       this.cardHash = hash
+      this.cardOpened = true
     } else {
       // sendCard swallows the API error; without this warn an open failure is
       // invisible (no card, no beat, finalize skips) — exactly how a rejected
@@ -2204,19 +2221,21 @@ export class FeishuBot {
         await this.replyLong(roundText)
       }
     }
-    // Count this settlement against the live card; at the cap the card
-    // rotates — the new card opens FIRST and the old one is then archived
-    // grey, and the new card continues the turn's round numbering. Rotation
-    // never ends the turn. Counting runs even without a chat (the cap still
-    // bounds what a late-opened card accumulates). beginRound runs before the
-    // rotation so the fresh card opens on a clean round (no carried-over
-    // in-flight tool/reasoning markers).
-    this.runState.cardRounds += 1
+    // Count only LLM REPLIES against the live card — a pure-tool round
+    // advanced `rounds` in the fold but produced no panel and must NOT eat a
+    // slot of the 10-reply cap. At the cap the card rotates: the new card
+    // opens FIRST, then the old one archives grey; round numbers keep rising.
+    // Rotation never ends the turn. Counting runs even without a chat so a
+    // late-opened card still bounds what it accumulates. beginRound runs
+    // before rotation so the fresh card opens free of in-flight markers.
+    if (roundText !== '') this.runState.cardRounds += 1
     beginRound(this.runState)
-    if (this.runState.cardRounds >= CARD_MAX_ROUNDS) await this.rotateCard()
+    if (this.runState.cardRounds >= CARD_MAX_REPLIES) await this.rotateCard()
   }
 
-  /** turn/end: freeze the process card grey, then send the final card. */
+  /** turn/end: settle the process card in its end color (green on success,
+   * red on error, pale yellow at the length ceiling, grey otherwise), then
+   * send the final card. */
   private async finalizeTurn(): Promise<void> {
     const chatId = this.store.get().lastChatId
     if (chatId === undefined) {
@@ -2292,6 +2311,7 @@ export class FeishuBot {
     this.cardMessageId = undefined
     this.cardHash = undefined
     this.cardIndex = 1
+    this.cardOpened = false
     this.resumeCardMessageId = undefined
     this.modelFlow = undefined
     this.turnOriginMessageId = undefined

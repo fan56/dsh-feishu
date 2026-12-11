@@ -2,11 +2,13 @@
  * Turn-card builder: projects the pure {@link RunState} into a Feishu card
  * (JSON schema 2.0) plus a content hash the publisher uses to skip no-op
  * updates. ONE card per TURN: opened at turn/start, patched in place on the
- * status beat (hash-gated) as rounds settle, frozen grey at turn/end. Every
- * non-empty assistant reply of the turn is a `collapsible_panel` (default
- * collapsed) stacked in settlement order, so intermediate replies stay
- * visible on the phone; a separate final card at turn/end carries the last
- * reply verbatim.
+ * status beat (hash-gated) as replies settle, frozen GREEN at a completed
+ * turn/end (red on error, pale yellow on max-tokens, grey otherwise). Every
+ * non-empty assistant reply is a `collapsible_panel` (latest expanded, older
+ * ones collapsed), titled with the settlement clock at its left edge. `round`
+ * is a session-level counter shown as a stat — pure-tool rounds advance it
+ * without taking a panel; a card carries at most 10 reply panels before it
+ * rotates. A separate final card at turn/end carries the last reply verbatim.
  *
  * Layout: header = latest user prompt (first line) over `<id8> · <profile>`;
  * body = Round status line, one-line think / tool activity, all round reply
@@ -23,7 +25,7 @@
 
 import type { RunState } from './run-state.ts'
 import { cardTodos, contextTokensEstimate, finalReplyText, ORCHESTRATOR_MAX_REVIEW_ROUNDS, reasoningTail, streamingTextTail, subagentDisplayLabel, subagentRows } from './run-state.ts'
-import { clipLine, closeOpenFence, formatDuration, formatWhen, repairMojibake, truncateBody } from './text.ts'
+import { clipLine, closeOpenFence, formatClock, formatDuration, formatWhen, repairMojibake, truncateBody } from './text.ts'
 import type { ResumeRow } from './resume-table.ts'
 
 /**
@@ -39,7 +41,7 @@ export interface Schema2Card {
   header?: {
     title: { tag: 'plain_text'; content: string }
     subtitle?: { tag: 'plain_text'; content: string }
-    template: 'blue' | 'green' | 'red' | 'grey' | 'orange'
+    template: 'blue' | 'green' | 'red' | 'grey' | 'orange' | 'yellow'
   }
   body: { elements: Array<Record<string, unknown>> }
 }
@@ -216,11 +218,20 @@ export function turnHeaderTitle(state: RunState, now: number, settledRoundMs?: n
   }
 }
 
-/** Header color: blue while running, green on completion, red on failure, grey otherwise. */
+/**
+ * End-state color. Green is strictly "ran to completion"; red = error/blocked,
+ * pale yellow = hit the length ceiling, grey = stopped / unknown end reason.
+ */
+export function endTemplate(reason: string | undefined): NonNullable<Schema2Card['header']>['template'] {
+  if (reason === 'completed') return 'green'
+  if (reason === 'error' || reason === 'blocked') return 'red'
+  if (reason === 'max-tokens') return 'yellow'
+  return 'grey'
+}
+
+/** Header color: blue while running, end-state color once settled. */
 function turnTemplate(state: RunState): NonNullable<Schema2Card['header']>['template'] {
-  if (state.running) return 'blue'
-  if (state.turnEndReason === 'completed') return 'green'
-  return state.turnEndReason === undefined ? 'grey' : 'red'
+  return state.running ? 'blue' : endTemplate(state.turnEndReason)
 }
 
 // ---------------------------------------------------------------- sections --
@@ -291,12 +302,11 @@ function endPhrase(state: RunState): string {
 }
 
 /**
- * Status line for a card archived by a mid-turn rotation: the range of rounds
- * this card carried (`**Round 1–10**`), or a single round when it held one.
- * A card archived before any round settled on it has no range to state
- * (undefined = no status line). Deliberately omits phase/elapsed/in-flight
- * text — the archived card is a read-only record and must never look like a
- * still-running or ended turn.
+ * Status line for a card archived by a mid-turn rotation: the range of ROUND
+ * COUNTER values observed while this card was live (`**Round 31–46**`), or a
+ * single round when it held one reply. A card archived before any reply
+ * settled has no range to state. Deliberately omits phase/elapsed/in-flight
+ * text — an archived card is a read-only record, never a running/ended turn.
  */
 function archivedStatusRange(state: RunState): string | undefined {
   const first = state.roundReplies[0]?.round
@@ -305,14 +315,16 @@ function archivedStatusRange(state: RunState): string | undefined {
 }
 
 /**
- * One panel per settled round, in settlement order (old first). The LATEST
- * settled round ships expanded so the conclusion is readable without a tap;
- * every older round is collapsed. A pure-tool round (no text) gets a header
- * listing its tool names and a body of `🔧 name · ✔/✘ 时长` lines, so every
- * round has a place on the card even when the model said nothing. Verbatim
- * text bodies keep the per-panel cap and total budget — over budget the
+ * One panel per LLM REPLY (not per round), in settlement order (old first).
+ * Pure-tool rounds advance the `rounds` counter but do not create a panel, so
+ * twenty tool rounds between two replies leave no empty panel behind. The
+ * LATEST reply ships expanded so the conclusion is readable without a tap;
+ * older ones fold. Each title starts with the reply's local clock (`14:23`)
+ * at the LEFT edge, then its Round counter, duration and a clipped preview.
+ * Verbatim bodies keep the per-panel cap and total budget — over budget the
  * OLDEST panels drop. While the turn runs, a collapsed `（生成中）` placeholder
- * for the in-flight round is appended last; it vanishes at turn/end.
+ * for the in-flight round is appended last (it is NOT a reply and never
+ * counts toward the 10-reply rotation cap); it vanishes at turn/end.
  */
 function roundPanels(state: RunState, includeInFlight = true): Array<Record<string, unknown>> {
   const replies = state.roundReplies
@@ -329,24 +341,17 @@ function roundPanels(state: RunState, includeInFlight = true): Array<Record<stri
     dropped += 1
   }
   const panels: Array<Record<string, unknown>> = kept.map((rep, index) => {
-    const hasText = rep.text.trim() !== ''
-    // Defensive: a round folded before this field existed (or a hand-built
-    // state in a test) has no tools array — treat it as an empty tool list.
-    const tools = rep.tools ?? []
-    const toolNames = tools.map(tool => tool.name).join(', ')
-    const title = hasText
-      ? `**Round ${rep.round}** · ${formatDuration(rep.durationMs)} · ${clipLine(rep.text, PANEL_TITLE_CLIP)}`
-      : `**Round ${rep.round}** · ${formatDuration(rep.durationMs)} · ${toolNames === '' ? '（无回复）' : `🔧 ${clipLine(toolNames, PANEL_TITLE_CLIP)}`}`
-    const body = hasText
-      ? rep.text
-      : tools.length === 0
-        ? '_（无文字回复，本轮无工具调用）_'
-        : tools.map(tool => `🔧 ${tool.name} · ${tool.ok ? '✔' : '✘'} ${formatDuration(tool.durationMs)}`).join('\n')
+    // Defensive: a reply folded before this field existed (or a hand-built
+    // test state) has no time — render no clock rather than a bogus 00:00.
+    const clock = typeof rep.time === 'number' && Number.isFinite(rep.time)
+      ? `**${formatClock(rep.time)}** · `
+      : ''
+    const title = `${clock}**Round ${rep.round}** · ${formatDuration(rep.durationMs)} · ${clipLine(rep.text, PANEL_TITLE_CLIP)}`
     return {
       tag: 'collapsible_panel',
       expanded: index === kept.length - 1,
       header: { title: { tag: 'markdown', content: title } },
-      elements: [{ tag: 'markdown', content: body }],
+      elements: [{ tag: 'markdown', content: rep.text }],
     }
   })
   if (includeInFlight && state.running) {
@@ -359,7 +364,7 @@ function roundPanels(state: RunState, includeInFlight = true): Array<Record<stri
     })
   }
   if (dropped > 0) {
-    panels.unshift({ tag: 'markdown', content: `_… 更早 ${dropped} 轮（已省略）_` })
+    panels.unshift({ tag: 'markdown', content: `_… 更早 ${dropped} 条回复（已省略）_` })
   }
   return panels
 }
@@ -586,21 +591,18 @@ function statsFooterElement(footer: string): Record<string, unknown> | undefined
  */
 export function buildStatusCard(state: RunState, context: CardContext): { card: Schema2Card; hash: string } {
   const { sessionLabel, displayThink, now, actions, preset, profileName, cardIndex, frozen, archivedTo } = context
+  // `frozen` is only a hint for the title/buttons; the color follows the
+  // turn's end reason so a successful turn's card is GREEN, not grey.
   const title = frozen
     ? endPhrase(state)
     : archivedTo !== undefined
       ? `📎 已归档 · 续见卡 ${archivedTo}`
       : promptTitle(state)
   const subtitle = cardSubtitle(sessionLabel, profileName, cardIndex)
-  const template = frozen || archivedTo !== undefined
-    ? 'grey'
-    : state.running
-      ? 'blue'
-      : state.turnEndReason === 'completed'
-        ? 'green'
-        : state.turnEndReason === undefined
-          ? 'grey'
-          : 'red'
+  // Archived cards stay grey (read-only record). A frozen end-of-turn card
+  // now carries the END color — green on success, red on error, pale yellow
+  // on max-tokens, grey on stop/unknown — instead of always grey.
+  const template = archivedTo !== undefined ? 'grey' : turnTemplate(state)
 
   const phase = turnPhase(state)
   const phaseWord = phase.kind === 'ended'
@@ -687,18 +689,15 @@ export function buildFinalCard(state: RunState, context: CardContext): Schema2Ca
   const body = finalText.trim() === ''
     ? `_本轮没有文字回复（终止原因：${state.turnEndReason ?? 'unknown'}）_`
     : closeOpenFence(repairMojibake(finalText))
-  const template = state.turnEndReason === 'error' || state.turnEndReason === 'blocked'
-    ? 'red'
-    : state.turnEndReason === 'aborted'
-      ? 'grey'
-      : 'green'
+  // Same color vocabulary as the process card: green=success, red=error,
+  // pale yellow=length ceiling, grey=stopped/unknown.
   return {
     schema: '2.0',
     config: { width_mode: 'fill' },
     header: {
       title: { tag: 'plain_text', content: endPhrase(state) },
       subtitle: { tag: 'plain_text', content: subtitle },
-      template,
+      template: endTemplate(state.turnEndReason),
     },
     body: { elements: [{ tag: 'markdown', content: `${meta}\n\n${body}` }] },
   }

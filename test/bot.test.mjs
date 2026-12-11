@@ -155,7 +155,7 @@ test('a round with no text settles its card in place without any body send', asy
   assert.equal(patches[0].id, 'm9')
 })
 
-test('turn/end freezes the process card grey, then sends the final answer card', async () => {
+test('turn/end freezes the process card GREEN on success, then sends the final answer card', async () => {
   const patches = []
   const sends = []
   const bot = roundBot({
@@ -171,10 +171,11 @@ test('turn/end freezes the process card grey, then sends the final answer card',
   bot.runState.lastRoundText = 'the final answer'
   bot.cardMessageId = 'm9'
   await bot.finalizeTurn()
-  // 1) The process card froze grey in place — no stop button on a frozen card.
+  // 1) The process card froze GREEN in place — success is green, not grey;
+  //    no stop button on a frozen card.
   assert.equal(patches.length, 1)
   assert.equal(patches[0].id, 'm9')
-  assert.equal(patches[0].card.header.template, 'grey')
+  assert.equal(patches[0].card.header.template, 'green')
   assert.equal(patches[0].card.header.title.content, '✅ 完成')
   assert.equal(patches[0].card.body.elements.some(e => e.tag === 'button'), false)
   // 2) The final card is a SEPARATE card with the verbatim reply.
@@ -1842,6 +1843,54 @@ test('a stored binding attaches when its session becomes live after startup', as
   await new Promise(resolve => setImmediate(resolve))
   assert.deepEqual(binds, ['stored-1'])
   assert.equal(boundId, 'stored-1')
+})
+
+test('a follow-up input opens a NEW card whose Round number continues (no restart at 1)', async () => {
+  const sends = []
+  const bot = roundBot({
+    async sendCard(_chatId, card) { sends.push(card); return `m${sends.length}` },
+    async patchCard() { return true },
+  })
+  const ev = (type, data, time, seq) => ({ type, data, time, seq })
+  // First turn: open card, land 3 replies, end it.
+  bot.onSessionEvent({ id: 's1' }, ev('turn/start', { turn: 1 }, 1000, 1))
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(bot.cardIndex, 1)
+  assert.match(sends[0].subtitle ? '' : sends[0].header.subtitle.content, /s1/)
+  foldBoundEvent(bot.runState, ev('assistant/message', { message: { content: [{ type: 'text', text: 'a' }] } }, 1100, 2))
+  foldBoundEvent(bot.runState, ev('assistant/message', { message: { content: [{ type: 'text', text: 'b' }] } }, 1200, 3))
+  foldBoundEvent(bot.runState, ev('assistant/message', { message: { content: [{ type: 'text', text: 'c' }] } }, 1300, 4))
+  assert.equal(bot.runState.rounds, 3)
+  await bot.finalizeTurn()
+  // Follow-up input → new turn/start → new card, index bumps, round continues.
+  bot.onSessionEvent({ id: 's1' }, ev('turn/start', { turn: 2 }, 2000, 5))
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(bot.cardIndex, 2)
+  assert.equal(bot.runState.rounds, 3, 'turn/start does not reset the round counter')
+  assert.match(sends.at(-1).header.subtitle.content, / · 卡 2$/)
+  assert.match(sends.at(-1).body.elements[0].content, /^\*\*Round 4\*\*/, 'the live card shows the NEXT round, not 1')
+  assert.equal(bot.runState.roundReplies.length, 0, 'the new turn starts with an empty reply list')
+})
+
+test('rotation counts LLM REPLIES, not rounds: 20 tool rounds leave the card with room', async () => {
+  const sends = []
+  const bot = roundBot({
+    async sendCard(_chatId, card) { sends.push(card); return `m${sends.length}` },
+    async patchCard() { return true },
+  })
+  bot.runState.running = true
+  bot.cardMessageId = 'm0'
+  // 20 pure-tool rounds: settleRound with no text must NOT increment cardRounds
+  // and must NOT rotate, even though rounds climbs to 20.
+  for (let i = 1; i <= 20; i++) {
+    bot.runState.rounds = i
+    bot.runState.lastRoundText = ''
+    await bot.settleRound()
+  }
+  assert.equal(bot.runState.rounds, 20)
+  assert.equal(bot.runState.cardRounds, 0)
+  assert.equal(sends.length, 0)
+  assert.equal(bot.cardIndex, 1)
 })
 
 test('rotation: the 10th settle opens the NEW card first (continuing at Round 11), then archives the old one grey — turn stays running', async () => {

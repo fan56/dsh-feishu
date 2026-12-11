@@ -3,6 +3,17 @@
 All notable changes to dsh-feishu are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Changed
+- **`Round` is now a session-level counter, like the think/tool counts** — it advances once per `assistant/message` and never resets at a new user input. Previously a follow-up input opened a new turn whose card restarted at `Round 1`; now the second turn continues at the round the first reached. Only a run-view reset (`/new`, `/resume` to another session) returns it to 0.
+- **A card records LLM replies, not rounds.** Only a round that landed non-empty assistant text earns a panel; a pure-tool round still advances the `Round` counter but takes no panel, so a turn with a hundred tool rounds and two replies shows exactly two panels. The 10-per-card rotation cap now counts REPLIES, not rounds — a card rotates when its 11th LLM reply settles, not its 11th round.
+- **Each reply panel carries the settlement clock at its left edge** (`**14:23** · **Round 31** · 12s · <preview>`). The newest reply stays expanded, older ones fold.
+- **End-state card colors follow the outcome:** a completed turn's process card (and its final card) is now **green**, not grey; error/blocked is red; **max-tokens (length ceiling) is pale yellow**; stopped/unknown stays grey. In-flight cards remain blue. Archived (rotated-away) cards stay grey as read-only records.
+
+### Tests
+- 661 unit tests pass; clean typecheck and real-dsh boot smoke.
+
 ## [0.21.3] - 2026-12-10
 
 ### Fixed
