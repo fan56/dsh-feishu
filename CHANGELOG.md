@@ -3,7 +3,7 @@
 All notable changes to dsh-feishu are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased]
+## [0.22.0] - 2026-12-11
 
 ### Changed
 - **`Round` is now a session-level counter, like the think/tool counts** — it advances once per `assistant/message` and never resets at a new user input. Previously a follow-up input opened a new turn whose card restarted at `Round 1`; now the second turn continues at the round the first reached. Only a run-view reset (`/new`, `/resume` to another session) returns it to 0.
@@ -12,7 +12,7 @@ All notable changes to dsh-feishu are documented here. The format follows
 - **End-state card colors follow the outcome:** a completed turn's process card (and its final card) is now **green**, not grey; error/blocked is red; **max-tokens (length ceiling) is pale yellow**; stopped/unknown stays grey. In-flight cards remain blue. Archived (rotated-away) cards stay grey as read-only records.
 
 ### Tests
-- 661 unit tests pass; clean typecheck and real-dsh boot smoke.
+- 662 unit tests pass; clean typecheck and real-dsh boot smoke.
 
 ## [0.21.3] - 2026-12-10
 
