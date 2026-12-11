@@ -94,7 +94,7 @@ export interface Config {
    */
   askRouterTakeover?: boolean
   /**
-   * Nav-entry visibility on the round card (default `auto`): `auto` shows or
+   * Nav-entry visibility on the round card (default `show`): `auto` shows or
    * hides the entry by the runtime configured state; `show` always shows it,
    * `hide` always hides it.
    */
@@ -137,7 +137,7 @@ export const Config = z.object({
   toolDetail: z.union([z.const('off'), z.const('brief'), z.const('full')]).default('off').volatile(),
   askRace: z.boolean().default(true).volatile(),
   askRouterTakeover: z.boolean().default(false).volatile(),
-  navbarEntry: z.union([z.const('auto'), z.const('show'), z.const('hide')]).default('auto').volatile(),
+  navbarEntry: z.union([z.const('auto'), z.const('show'), z.const('hide')]).default('show').volatile(),
   stateScope: z.union([z.const('shared'), z.const('isolated')]).default('shared'),
 }) as unknown as z<Config>
 
@@ -244,6 +244,63 @@ const CONFIG_KEYS: ReadonlySet<string> = new Set([
   'navbarEntry', 'stateScope',
 ])
 
+/**
+ * Keys the settings page writes live through the host's volatile config
+ * projection — exactly the ten `.volatile()` slots of {@link Config}. They
+ * are deliberately NOT writable through the panel's `config/write` route.
+ */
+export const VOLATILE_KEYS: readonly string[] = [
+  'statusIntervalMs', 'bodySegmentChars', 'resumeListStyle', 'btwContextMessages',
+  'backgroundPush', 'roundButtons', 'toolDetail', 'askRace', 'askRouterTakeover',
+  'navbarEntry',
+]
+
+/** Keys the panel's `config/write` route may edit (identity + credential refs). */
+export const NON_VOLATILE_KEYS: readonly string[] = [
+  'mode', 'domain', 'operators', 'stateScope', 'appIdRef', 'appSecretRef',
+]
+
+/** Plaintext credentials are never writable from the settings page. */
+export const PLAIN_SECRET_KEYS: readonly string[] = ['appId', 'appSecret']
+
+/** Host credentials-service ref grammar (the same pattern dsh-credentials uses). */
+export const REF_NAME_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/
+
+/**
+ * Validate a single settings-page config write. `undefined` means the write
+ * is legal; any other string is a short, user-facing rejection reason.
+ * Volatile keys belong to the host's live config projection and plaintext
+ * secrets belong to the credentials service — neither crosses this route.
+ */
+export function validateConfigWrite(key: string, value: unknown): string | undefined {
+  if (PLAIN_SECRET_KEYS.includes(key)) {
+    return `plaintext secret key "${key}" is not writable from the settings page`
+  }
+  if (VOLATILE_KEYS.includes(key)) {
+    return `volatile config key "${key}" is not writable via config/write`
+  }
+  if (!NON_VOLATILE_KEYS.includes(key)) return `unknown config key "${key}"`
+  switch (key) {
+    case 'mode':
+      return value === 'on' || value === 'off' ? undefined : 'mode must be "on" or "off"'
+    case 'domain':
+      return value === 'feishu' || value === 'lark' ? undefined : 'domain must be "feishu" or "lark"'
+    case 'stateScope':
+      return value === 'shared' || value === 'isolated' ? undefined : 'stateScope must be "shared" or "isolated"'
+    case 'operators':
+      return Array.isArray(value) && value.every(item => typeof item === 'string' && item.trim() !== '')
+        ? undefined
+        : 'operators must be an array of non-empty strings'
+    case 'appIdRef':
+    case 'appSecretRef':
+      return typeof value === 'string' && REF_NAME_PATTERN.test(value)
+        ? undefined
+        : `${key} must match ${REF_NAME_PATTERN.source}`
+    default:
+      return `unknown config key "${key}"`
+  }
+}
+
 function envString(env: NodeJS.ProcessEnv, key: string): string | undefined {
   const value = env[key]?.trim()
   return value === undefined || value === '' ? undefined : value
@@ -301,7 +358,7 @@ export function resolveConfig(config: Config | undefined, env: NodeJS.ProcessEnv
   const toolDetail = toolDetailValue ?? 'off'
   const askRace = config?.askRace ?? envBoolean(env, 'DSH_FEISHU_ASK_RACE') ?? true
   const askRouterTakeover = config?.askRouterTakeover ?? envBoolean(env, 'DSH_FEISHU_ASK_ROUTER_TAKEOVER') ?? false
-  const navbarEntry = config?.navbarEntry ?? 'auto'
+  const navbarEntry = config?.navbarEntry ?? 'show'
   if (navbarEntry !== 'auto' && navbarEntry !== 'show' && navbarEntry !== 'hide') {
     throw new Error('dsh-feishu: navbarEntry must be one of "auto", "show", "hide"')
   }
@@ -323,11 +380,10 @@ export function resolveConfig(config: Config | undefined, env: NodeJS.ProcessEnv
   // and a ref written under an invalid name bricks the NEXT dsh boot with a
   // parse error. The v0.13.0 defaults carried hyphens (`dsh-feishu-app-id`);
   // any configured ref outside the grammar is swapped for the legal default.
-  const REF_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/
-  const appIdRef = config?.appIdRef !== undefined && REF_NAME.test(config.appIdRef)
+  const appIdRef = config?.appIdRef !== undefined && REF_NAME_PATTERN.test(config.appIdRef)
     ? config.appIdRef
     : 'DSH_FEISHU_APP_ID'
-  const appSecretRef = config?.appSecretRef !== undefined && REF_NAME.test(config.appSecretRef)
+  const appSecretRef = config?.appSecretRef !== undefined && REF_NAME_PATTERN.test(config.appSecretRef)
     ? config.appSecretRef
     : 'DSH_FEISHU_APP_SECRET'
   return Object.freeze({

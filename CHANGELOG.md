@@ -3,6 +3,22 @@
 All notable changes to dsh-feishu are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.23.0] - 2026-12-11
+
+### Added
+- **A standalone settings page in the left navigation bar, at the same level as Plugins.** The page is a keyed `main` panel (`dsh-feishu`) with its own `sidebar.panellist` entry; the Plugins-page row entry is kept and renders the same component. The sidebar entry is always visible unless `navbarEntry` is exactly `hide` — `show` and `auto` both show it, and a failed status read fails open. Changing `navbarEntry` re-evaluates the registration at runtime.
+- **Version discovery and one-click upgrade in the page header.** The page checks npmjs `dist-tags` once on open (never polls) and offers 「检查更新」 plus a two-click 「升级」 that pins the newer version inside the profile directory through pnpm and verifies the installed version afterwards, then tells the user to restart dsh.
+- **A connection card.** The Lark long connection's state (`idle` / `connecting` / `connected` / `reconnecting` / `failed` / `unknown`), reconnect attempts, last error, next/last connect stamps, the bound session and the last chat are all shown. A host whose SDK exposes no connection status degrades to `unknown` instead of failing.
+- **`/api/feishu/config/write`** writes one non-volatile, non-secret config key through the host's `configEditor` (whole-profile-row write) and reports `reload: true`. `/api/feishu/upgrade` serves the version check and the guarded upgrade.
+
+### Changed
+- **Every configuration key is now editable from the page, and every one carries an explanation.** The ten hot-applied keys keep riding the host settings form (with a revision-conflict retry); `mode`, `domain`, `stateScope`, `operators`, `appIdRef` and `appSecretRef` are written through `config/write` and badged 「会重连机器人」. The plaintext `appId` / `appSecret` keys stay read-only with a warning — credentials belong in the credentials service.
+- **Every control shows feedback.** Switches render as `role="switch"` with `aria-checked`; every control reports saving / saved / failed / conflict, and a rejected write re-reads the snapshot and retries once with the fresh revision before declaring a conflict. Previously the boolean switches showed no feedback at all, so a refused or conflicting write looked exactly like a dead button.
+- **`navbarEntry` now defaults to `show`** (it used to default to `auto`, which hid the entry as soon as the bot was configured — the page disappeared exactly when it became useful).
+
+### Tests
+- 710 unit tests pass, 0 fail; clean typecheck and real-dsh boot smoke. New coverage: config write policy, the `config/write` and `upgrade` routes, the upgrade service's guards, connection-state tracking and SDK degradation, and the rewritten client page (sidebar rule, per-key labels and explanations, switch semantics, upgrade and connection contracts).
+
 ## [0.22.0] - 2026-12-11
 
 ### Changed
@@ -47,18 +63,14 @@ All notable changes to dsh-feishu are documented here. The format follows
 
 ### Changed
 - **One accumulating process card per turn, plus a separate final-answer card.** The old one-card-per-round layout is replaced outright (no compatibility switch): a single card opens at turn/start and is patched in place on each 5s beat and on every round settlement; each non-empty assistant reply is a default-collapsed panel in settlement order (oldest first, 4000 chars per panel / 18000 total), with subagent and Todo panels folded at the bottom. The header now carries the latest user prompt (first line) over `<id8> · <profile>`; the orchestrator role badge moved to the status line. At turn/end the process card freezes grey and a new card carries the final reply verbatim plus one meta line. No per-round reply messages on the happy path — if a card send fails, the reply is re-sent as segmented body cards instead of vanishing.
+- **Panel status reports `configured`, `stateScope` and `statePath`.** `configured` is true only when the bot is armed, both credentials are present and at least one effective operator exists.
 
 ### Removed
 - **`shouldEmbedRoundText` and the per-round `💬 Round 回复` embed.** `bodySegmentChars` is now only the fallback body-segmentation threshold, no longer an embed ceiling; `roundButtons` only controls the live card's ⛔ 停止 (the frozen end-of-turn card carries no buttons).
-## [0.21.0] - 2026-12-09
 
 ### Added
-- **`navbarEntry` config key (`auto` | `show` | `hide`, default `auto`).** Controls the round card's nav-entry visibility: `auto` shows or hides the entry by the runtime configured state, `show` always shows it and `hide` always hides it. Live-editable (`.volatile()`).
-- **`stateScope` config key (`shared` | `isolated`, default `shared`).** Decides where the bot state file lives: `shared` keeps the single `~/.dsh/dsh-feishu-state.json`, `isolated` uses one state file per dsh profile (`<profile dir>/dsh-feishu-state.json`). Decided at startup (non-volatile); an isolated store never absorbs the legacy/global state and starts empty. Invalid values are rejected with a dsh-feishu validation error.
-
-### Changed
-- **Panel status now reports `configured`, `stateScope` and `statePath`.** `configured` is true only when the bot is armed, both credentials are present and at least one effective operator exists; the scope/path fields expose the resolved state-store location to the settings page.
-- **Settings docs synced to the 15-key list.** README, README.zh and the `dsh-feishu-config` skill now document both new keys.
+- **`navbarEntry` config key (`auto` | `show` | `hide`).** Controls the sidebar settings-entry visibility; `show` always shows it, `hide` always hides it, `auto` behaves like `show`. Live-editable (`.volatile()`).
+- **`stateScope` config key (`shared` | `isolated`, default `shared`).** Decides where the bot state file lives: `shared` keeps the single `~/.dsh/dsh-feishu-state.json`, `isolated` uses one state file per dsh profile (`<profile dir>/dsh-feishu-state.json`). An isolated store never absorbs the legacy/global state and starts empty. Invalid values are rejected with a dsh-feishu validation error.
 
 ### Tests
 - 655 unit tests pass, 0 fail; clean typecheck. FEATURE evidence for the three `stateScope` behaviors (default shared, isolated path + real separation, invalid-value rejection with a pre-change baseline) is kept outside the repo under the proof home.

@@ -37,7 +37,8 @@ import { FeishuBot } from './bot.ts'
 import { SessionBinder } from './binder.ts'
 import { Config, liveConfig, projectLiveConfig, readConfigValue, resolveConfig, type LiveConfig, type ResolvedConfig } from './config.ts'
 import { registerPanelRpc, type PanelRpcDeps } from './panel-rpc.ts'
-import { LarkClient } from './lark-client.ts'
+import { LarkClient, type PanelConnection } from './lark-client.ts'
+import { UpgradeService } from './upgrade-rpc.ts'
 import { runOnboard, type AskSeam, type CredentialsSource } from './onboard.ts'
 import { resolveStatePath, StateStore } from './state-store.ts'
 
@@ -104,6 +105,25 @@ function releaseLock(fd: number | undefined, path = lockFilePath()): void {
   if (fd === undefined) return
   try { closeSync(fd) } catch { /* contained */ }
   try { unlinkSync(path) } catch { /* contained */ }
+}
+
+/** Installed manifest version for the panel's version chip; '' when unreadable. */
+function readPackageVersion(): string {
+  try {
+    const raw = readFileSync(new URL('../package.json', import.meta.url), 'utf8')
+    const parsed: unknown = JSON.parse(raw)
+    if (parsed !== null && typeof parsed === 'object' && typeof (parsed as { version?: unknown }).version === 'string') {
+      return (parsed as { version: string }).version
+    }
+  } catch {
+    /* a broken/unreadable manifest must not take the routes down */
+  }
+  return ''
+}
+
+/** Connection chip fallback before the first arm (or after teardown). */
+function unknownConnection(): PanelConnection {
+  return { state: 'unknown', reconnectAttempts: 0, since: Date.now() }
 }
 
 // -------------------------------------------------------------- credentials --
@@ -229,7 +249,7 @@ const SKILL_RESOURCE_BASE = {
 const SKILL_INVOCATION = { modelInvocable: true, userInvocable: true } as const
 
 /** Routing description; must stay identical to the SKILL.md frontmatter (asserted in tests). */
-const SKILL_DESCRIPTION = 'dsh 飞书机器人插件（@aiwayds/dsh-feishu）使用与配置指南。凡涉及飞书/Lark 接入、机器人申请/创建、手机端控制 dsh、卡片交互、后台推送，配置 feishu 时先读：首次配置先桌面 TUI 运行 /feishu-onboard（扫码建应用并自动写入凭据与 operators）；手动见：cordis.patch.yml 挂载块 config: 段 15 键（mode/domain/operators/appId/appSecret/凭据 refs/statusIntervalMs/bodySegmentChars/resumeListStyle/btwContextMessages/backgroundPush/navbarEntry/stateScope）、DSH_FEISHU_* 环境变量、ask_user_question 配置向导、operators 空=配对模式（首聊者点卡成管理员）、dsh-feishu-state.json 是运行态非配置。触发词：飞书、feishu、lark、机器人、operators、配对、绑定、backgroundPush。'
+const SKILL_DESCRIPTION = 'dsh 飞书机器人插件配置指南：飞书/Lark 接入、机器人申请、手机端控制 dsh、卡片交互、后台推送。首次配置用桌面 TUI /feishu-onboard 扫码建应用并写入凭据与 operators；日常用左侧导航栏「飞书机器人」独立页（desktop/web，与 Plugins 同级；右上角查版本或升级，显示长连接状态）。手动见 cordis.patch.yml config 段 18 键（mode/domain/operators/appId/appSecret/凭据 refs/statusIntervalMs/bodySegmentChars/resumeListStyle/btwContextMessages/backgroundPush/roundButtons/toolDetail/askRace/askRouterTakeover/navbarEntry/stateScope）、DSH_FEISHU_* 环境变量、operators 空=配对模式、dsh-feishu-state.json 为运行态配置。触发词：飞书、feishu、lark、机器人。'
 
 const SKILL_CANDIDATE: SkillCandidate = {
   name: SKILL_PROVIDER_NAME,
@@ -389,6 +409,10 @@ export function apply(ctx: Context, config: Config = {}): void {
 
   // Arm lifecycle shared by startup and the onboard hot-activation.
   let bot: FeishuBot | undefined
+  /** Current LarkClient (replaced on every arm/reconnect) for the panel's chip. */
+  let lastConnection: LarkClient | undefined
+  /** Last failed arm attempt, for the panel's connection chip (fail-visible). */
+  let lastFailedConnection: PanelConnection | undefined
   let tornDown = false
   let lockFd: number | undefined
   let armed = false
@@ -470,23 +494,27 @@ export function apply(ctx: Context, config: Config = {}): void {
         if (operators.size === 0) {
           ctx.logger.warn('dsh-feishu: no operators configured — pairing mode (first DM can claim admin via pairing card)')
         }
+        // Construct the Lark client first and KEEP it: the panel's connection
+        // chip reads `lastConnection.connectionStatus()` even before start()
+        // settles, and a reconnect replaces this variable with the new client.
+        lastConnection = new LarkClient({
+          appId: creds.appId,
+          appSecret: creds.appSecret,
+          domain: policy.domain,
+          onError: (what, error) => ctx.logger.warn('dsh-feishu: %s failed: %o', what, error),
+          // Bridge SDK log lines into the plugin channel so nothing from the
+          // Lark SDK ever touches the console/stderr behind the TUI's back.
+          onLog: (level, message) => ctx.logger[level]('dsh-feishu[lark-sdk]: %s', message),
+          // Card interaction callbacks (ask-user submits, pairing taps) —
+          // the bot resolves pending questions and claims from these.
+          onCardAction: data => bot?.onCardAction(data),
+        })
         instance = new FeishuBot({
           ctx,
           // The live façade: every `this.config.X` read inside the bot is
           // live, so a settings-page write takes effect without a restart.
           config: live.view,
-          lark: new LarkClient({
-            appId: creds.appId,
-            appSecret: creds.appSecret,
-            domain: policy.domain,
-            onError: (what, error) => ctx.logger.warn('dsh-feishu: %s failed: %o', what, error),
-            // Bridge SDK log lines into the plugin channel so nothing from the
-            // Lark SDK ever touches the console/stderr behind the TUI's back.
-            onLog: (level, message) => ctx.logger[level]('dsh-feishu[lark-sdk]: %s', message),
-            // Card interaction callbacks (ask-user submits, pairing taps) —
-            // the bot resolves pending questions and claims from these.
-            onCardAction: data => bot?.onCardAction(data),
-          }),
+          lark: lastConnection,
           binder: panelBinder,
           store,
           allowlist: operators,
@@ -499,6 +527,7 @@ export function apply(ctx: Context, config: Config = {}): void {
       } catch (error) {
         ctx.logger.error('dsh-feishu: startup failed — plugin dormant: %o', error)
         bot = undefined
+        lastConnection = undefined
         await instance?.dispose().catch(() => undefined)
         releaseArmLock()
         return { armed: false, detail: `启动失败：${oneLineReason(error)}` }
@@ -507,7 +536,12 @@ export function apply(ctx: Context, config: Config = {}): void {
     arming = attempt
     // Settle-hook: a failed attempt clears its slot so a later call retries;
     // a successful one keeps `armed` set, which short-circuits regardless.
-    void attempt.then(() => {
+    void attempt.then((outcome) => {
+      // The connection chip stays fail-visible: a dormant bot shows WHY, not
+      // a fabricated 'unknown'. A later successful arm clears the marker.
+      lastFailedConnection = outcome.armed
+        ? undefined
+        : { state: 'failed', reconnectAttempts: 0, lastError: outcome.detail, since: Date.now() }
       if (arming === attempt && !armed) arming = undefined
     })
     return attempt
@@ -578,6 +612,11 @@ export function apply(ctx: Context, config: Config = {}): void {
   /** The single SessionBinder, shared by every arm and the panel's unbind. */
   const panelBinder = new SessionBinder(ctx)
 
+  // Upgrade chip: the standalone UpgradeService owns check/run; the panel
+  // route delegates here. registerUpgradeRpc is deliberately NOT called —
+  // panel-rpc.ts already registers the one live /api/feishu/upgrade path.
+  const upgrade = new UpgradeService(ctx)
+
   // ---- Web panel data plane (settings-page runtime card + actions) --------
   // Registered BEFORE the dormant early-return so the panel works even while
   // the bot cannot arm — the card is exactly how the user sees WHY. All
@@ -618,6 +657,24 @@ export function apply(ctx: Context, config: Config = {}): void {
     getLastChatId: () => store.get().lastChatId,
     isArmed: () => armed,
     getStateInfo: () => ({ scope: stateScope, path: statePath }),
+    getVersion: () => readPackageVersion(),
+    getConnection: () => lastConnection?.connectionStatus() ?? lastFailedConnection ?? unknownConnection(),
+    getConfigEntry: () => {
+      const editor = ctx.get('configEditor') as
+        | { entries?(): Array<{ options?: { id?: unknown } }> }
+        | undefined
+      const fromEditor = editor?.entries?.().find(row => row.options?.id === 'dsh-feishu')
+      return fromEditor ?? (ctx as unknown as { fiber?: { entry?: unknown } }).fiber?.entry
+    },
+    editConfig: (() => {
+      const editor = ctx.get('configEditor') as
+        | { edit(e: unknown, c: (current: Record<string, unknown>, inherited: Record<string, unknown>) => Record<string, unknown>): Promise<void> }
+        | undefined
+      if (!editor || typeof editor.edit !== 'function') return undefined
+      return (entry: unknown, change: (current: Record<string, unknown>) => Record<string, unknown>) =>
+        editor.edit(entry, c => change(c))
+    })(),
+    upgrade: (action, target) => action === 'check' ? upgrade.check() : upgrade.run(target!),
     unbind: async () => {
       // Clear the persisted binding first (the durable record), then detach
       // the live binder — an absent live handle must not skip the store write.
@@ -631,6 +688,7 @@ export function apply(ctx: Context, config: Config = {}): void {
       // re-checked fresh by tryArm.
       const current = bot
       bot = undefined
+      lastConnection = undefined
       armed = false
       await current?.dispose().catch(() => undefined)
       releaseArmLock()
@@ -653,6 +711,7 @@ export function apply(ctx: Context, config: Config = {}): void {
     tornDown = true
     const current = bot
     bot = undefined
+    lastConnection = undefined
     armed = false
     await current?.dispose().catch(() => undefined)
     releaseArmLock()

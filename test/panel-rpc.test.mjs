@@ -3,7 +3,7 @@
  * injected closures — no real host, no StateStore, no bot.
  *
  * Asserted here:
- * 1. Registration shape: three POST routes at the documented paths.
+ * 1. Registration shape: five POST routes at the documented paths.
  * 2. Envelope discipline: non-JSON content-type → 415; broken JSON → 400;
  *    wrong/absent envelope → 400; a valid `client-request` envelope rides
  *    through to the handler and comes back as `server-response`.
@@ -14,6 +14,8 @@
  * 6. Seam-less contexts skip registration silently.
  * 7. `configured` is true only when armed + both credentials + ≥1 effective
  *    operator all hold; `stateScope`/`statePath` ride the status payload.
+ * 8. `status` carries the version + connection chip; `config/write` validates
+ *    every write and delegates through editConfig; `upgrade` delegates check/run.
  */
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -50,7 +52,10 @@ function fakeDeps(overrides = {}) {
     statePath: '/tmp/dsh-feishu-state.json',
     ...overrides,
   }
-  const calls = { unbind: 0, reconnect: 0 }
+  const calls = { unbind: 0, reconnect: 0, editConfig: [], upgrade: [] }
+  const entry = { fiberEntry: 'the-plugin-entry' }
+  state.config = { mode: 'on', stateScope: 'shared' }
+  state.connection = { state: 'connected', reconnectAttempts: 0, since: 1_700_000_000_000 }
   return {
     deps: {
       getConfig: () => ({
@@ -66,6 +71,17 @@ function fakeDeps(overrides = {}) {
       getLastChatId: () => state.lastChatId,
       isArmed: () => state.armed,
       getStateInfo: () => ({ scope: state.stateScope, path: state.statePath }),
+      getVersion: () => '0.22.0',
+      getConnection: () => state.connection,
+      getConfigEntry: () => entry,
+      editConfig: async (receivedEntry, change) => {
+        calls.editConfig.push({ entry: receivedEntry, change })
+        state.config = change(state.config)
+      },
+      upgrade: async (action, target) => {
+        calls.upgrade.push({ action, target })
+        return { delegated: true, action, target: target ?? null }
+      },
       unbind: async () => {
         calls.unbind += 1
         state.boundSessionId = undefined
@@ -79,6 +95,7 @@ function fakeDeps(overrides = {}) {
     },
     state,
     calls,
+    entry,
   }
 }
 
@@ -93,11 +110,11 @@ async function callRoute(connection, path, body, headers = { 'content-type': 'ap
   }))
 }
 
-test('panel-rpc: registers three POST routes at /api/feishu/<ep>', () => {
+test('panel-rpc: registers five POST routes at /api/feishu/<ep>', () => {
   const { deps } = fakeDeps()
   const connection = fakeConnection()
   registerPanelRpc({ connection }, deps)
-  assert.equal(connection.routes.size, 3)
+  assert.equal(connection.routes.size, PANEL_ENDPOINTS.length)
   for (const endpoint of PANEL_ENDPOINTS) {
     const route = connection.routes.get(`${PANEL_API_PREFIX}/${endpoint}`)
     assert.notEqual(route, undefined, `missing route ${endpoint}`)
@@ -169,6 +186,10 @@ test('panel-rpc: valid envelope returns server-response with the status payload'
   assert.equal(payload.result.value.configured, true)
   assert.equal(payload.result.value.stateScope, 'isolated')
   assert.equal(payload.result.value.statePath, '/tmp/dsh-feishu-state.json')
+  assert.equal(payload.result.value.version, '0.22.0')
+  assert.deepEqual(payload.result.value.connection, {
+    state: 'connected', reconnectAttempts: 0, since: 1_700_000_000_000,
+  })
   assert.equal(payload.result.value.boundSessionId, 'sess-123')
   assert.equal(payload.result.value.credentials.appIdRef, 'DSH_FEISHU_APP_ID')
   assert.equal(payload.result.value.credentials.appSecretConfigured, true)
@@ -302,4 +323,129 @@ test('panel-rpc: configured is true only when all four conjuncts hold', async ()
 test('panel-rpc: effectiveOperatorsOf unions, trims, and de-duplicates', () => {
   const out = effectiveOperatorsOf({ config: ['ou_a', ' ou_b '], paired: ['ou_b', 'ou_c'], env: ['', 'ou_d'] })
   assert.deepEqual(out, ['ou_a', 'ou_b', 'ou_c', 'ou_d'])
+})
+
+// ------------------------------------------------ version chip + write/upgrade --
+
+/** Fire a registered endpoint with a valid client-request envelope. */
+async function callEndpoint(connection, endpoint, payload, rpcId = 'r') {
+  const response = await callRoute(connection, `${PANEL_API_PREFIX}/${endpoint}`, {
+    type: 'client-request', rpcId, method: `feishu/${endpoint}`, payload,
+  })
+  assert.equal(response.status, 200, `endpoint ${endpoint} must not 500`)
+  return response.json()
+}
+
+/** Every rejected route call is a structured ok:false error, never a throw. */
+function assertRejected(body, codePattern, label = '') {
+  assert.equal(body.type, 'server-response', label)
+  assert.equal(body.result.ok, false, label)
+  assert.match(body.result.error.code, codePattern, label)
+  assert.equal(typeof body.result.error.message, 'string', label)
+  assert.notEqual(body.result.error.message.trim(), '', label)
+}
+
+test('panel-rpc: buildStatus surfaces the installed version and a connection object', async () => {
+  const fake = fakeDeps({ armed: false })
+  const status = await buildStatus(fake.deps)
+  assert.equal(status.version, '0.22.0')
+  assert.deepEqual(status.connection, fake.state.connection)
+  assert.equal(status.connection.state, 'connected')
+})
+
+test('panel-rpc: config/write edits the plugin entry and returns reload:true', async () => {
+  const { deps, state, calls, entry } = fakeDeps()
+  const connection = fakeConnection()
+  registerPanelRpc({ connection }, deps)
+  const body = await callEndpoint(connection, 'config/write', { key: 'mode', value: 'off' }, 'w1')
+  assert.equal(body.result.ok, true)
+  assert.equal(body.result.value.ok, true)
+  assert.equal(body.result.value.reload, true)
+  assert.equal(calls.editConfig.length, 1)
+  assert.equal(calls.editConfig[0].entry, entry, 'editConfig receives getConfigEntry()')
+  const change = calls.editConfig[0].change
+  assert.deepEqual(change({ mode: 'on', stateScope: 'shared' }), { mode: 'off', stateScope: 'shared' })
+  assert.equal(state.config.mode, 'off', 'the fake editor applied the change')
+})
+
+test('panel-rpc: config/write rejects secrets, volatile keys, bad values, and extra keys', async () => {
+  const { deps, calls } = fakeDeps()
+  const connection = fakeConnection()
+  registerPanelRpc({ connection }, deps)
+  const badPayloads = [
+    { key: 'appSecret', value: 'sec' },
+    { key: 'appId', value: 'cli' },
+    { key: 'navbarEntry', value: 'show' },
+    { key: 'statusIntervalMs', value: 5000 },
+    { key: 'mode', value: 'loud' },
+    { key: 'domain', value: 'feishu-cn' },
+    { key: 'stateScope', value: 'global' },
+    { key: 'operators', value: 'ou_a' },
+    { key: 'appIdRef', value: 'bad-ref' },
+    { key: 'notAKey', value: true },
+    { key: 'mode', value: 'off', extra: true },
+    { key: 'mode' },
+    'not-an-object',
+  ]
+  for (const payload of badPayloads) {
+    const body = await callEndpoint(connection, 'config/write', payload)
+    assertRejected(body, /invalid_input/, JSON.stringify(payload))
+  }
+  assert.deepEqual(calls.editConfig, [], 'no rejected write may reach the config editor')
+})
+
+test('panel-rpc: config/write reports config_editor_unavailable when either seam is missing', async () => {
+  {
+    const { deps } = fakeDeps()
+    deps.editConfig = undefined
+    const connection = fakeConnection()
+    registerPanelRpc({ connection }, deps)
+    assertRejected(await callEndpoint(connection, 'config/write', { key: 'mode', value: 'off' }), /config_editor_unavailable/)
+  }
+  {
+    const { deps } = fakeDeps()
+    deps.getConfigEntry = () => undefined
+    const connection = fakeConnection()
+    registerPanelRpc({ connection }, deps)
+    assertRejected(await callEndpoint(connection, 'config/write', { key: 'mode', value: 'off' }), /config_editor_unavailable/)
+  }
+})
+
+test('panel-rpc: upgrade check/run delegate to deps.upgrade and return its value', async () => {
+  const { deps, calls } = fakeDeps()
+  const connection = fakeConnection()
+  registerPanelRpc({ connection }, deps)
+  const checked = await callEndpoint(connection, 'upgrade', { action: 'check' }, 'uc1')
+  assert.equal(checked.result.ok, true)
+  assert.deepEqual(checked.result.value, { delegated: true, action: 'check', target: null })
+  const ran = await callEndpoint(connection, 'upgrade', { action: 'run', target: '0.23.0' }, 'uc2')
+  assert.equal(ran.result.ok, true)
+  assert.deepEqual(ran.result.value, { delegated: true, action: 'run', target: '0.23.0' })
+  assert.deepEqual(calls.upgrade, [
+    { action: 'check', target: undefined },
+    { action: 'run', target: '0.23.0' },
+  ])
+})
+
+test('panel-rpc: upgrade rejects bad actions/targets/extra keys and a missing service', async () => {
+  const { deps, calls } = fakeDeps()
+  const connection = fakeConnection()
+  registerPanelRpc({ connection }, deps)
+  for (const payload of [
+    { action: 'nope' },
+    { action: 'run' },
+    { action: 'run', target: '' },
+    { action: 'run', target: '0.23.0', extra: 1 },
+    { action: 'check', target: '0.23.0' },
+    'not-an-object',
+  ]) {
+    assertRejected(await callEndpoint(connection, 'upgrade', payload), /invalid_input/)
+  }
+  assert.deepEqual(calls.upgrade, [], 'no invalid action may reach the upgrade service')
+
+  deps.upgrade = undefined
+  assertRejected(
+    await callEndpoint(connection, 'upgrade', { action: 'check' }),
+    /upgrade_unavailable/,
+  )
 })

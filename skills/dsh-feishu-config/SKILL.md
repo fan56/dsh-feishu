@@ -1,6 +1,6 @@
 ---
 name: dsh-feishu-config
-description: "dsh 飞书机器人插件（@aiwayds/dsh-feishu）使用与配置指南。凡涉及飞书/Lark 接入、机器人申请/创建、手机端控制 dsh、卡片交互、后台推送，配置 feishu 时先读：首次配置先桌面 TUI 运行 /feishu-onboard（扫码建应用并自动写入凭据与 operators）；手动见：cordis.patch.yml 挂载块 config: 段 15 键（mode/domain/operators/appId/appSecret/凭据 refs/statusIntervalMs/bodySegmentChars/resumeListStyle/btwContextMessages/backgroundPush/navbarEntry/stateScope）、DSH_FEISHU_* 环境变量、ask_user_question 配置向导、operators 空=配对模式（首聊者点卡成管理员）、dsh-feishu-state.json 是运行态非配置。触发词：飞书、feishu、lark、机器人、operators、配对、绑定、backgroundPush。"
+description: "dsh 飞书机器人插件配置指南：飞书/Lark 接入、机器人申请、手机端控制 dsh、卡片交互、后台推送。首次配置用桌面 TUI /feishu-onboard 扫码建应用并写入凭据与 operators；日常用左侧导航栏「飞书机器人」独立页（desktop/web，与 Plugins 同级；右上角查版本或升级，显示长连接状态）。手动见 cordis.patch.yml config 段 18 键（mode/domain/operators/appId/appSecret/凭据 refs/statusIntervalMs/bodySegmentChars/resumeListStyle/btwContextMessages/backgroundPush/roundButtons/toolDetail/askRace/askRouterTakeover/navbarEntry/stateScope）、DSH_FEISHU_* 环境变量、operators 空=配对模式、dsh-feishu-state.json 为运行态配置。触发词：飞书、feishu、lark、机器人。"
 ---
 
 # dsh-feishu 使用指南（飞书 / Lark 手机端驾驶 dsh）
