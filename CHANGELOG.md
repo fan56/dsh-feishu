@@ -3,6 +3,14 @@
 All notable changes to dsh-feishu are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.27.3] - 2026-12-18
+
+### Fixed
+- **The Feishu settings page stays readable in dark mode (fan56/dsh-feishu#34, thanks @Jason25417).** Card, row and control outlines now reference the host's `--dsw-alias-border-l2` / `--dsw-alias-border-l3` tokens instead of the undefined `--dsw-alias-border-secondary`, whose light `rgba(0,0,0,.08-.15)` fallbacks were invisible on a dark page (border contrast 1.02-1.03). `.fsr-btn-primary` text uses `--dsw-alias-label-primary-foreground` instead of a hard-coded `#fff`, which sat on the near-white dark-mode `--dsw-alias-brand-primary` (button text contrast 1.05 -> 18.08 in dark mode, 18.90 unchanged in light mode). `.fsr-ok` and `.fsr-err` derive their colours with `color-mix(in srgb, ...)` from the host `--dsw-alias-state-success-primary` / `--dsw-alias-state-error-primary` tokens mixed with `--dsw-alias-label-primary`. A maintainer follow-up in the same PR mixes the error token at 70%: the raw token is only 4.4976:1 on a light page, below WCAG AA's 4.5 (light-mode error text 5.44 -> 7.48, dark-mode 3.35 -> 7.69). When the host lacks a token, each declaration falls back to its previous value; on an engine without `color-mix()` the status text inherits the body colour instead of disappearing.
+
+### Tests
+- 837 unit tests pass, 0 fail; clean typecheck and build. The unmodified `main` baseline passes 836, 0 fail; the contributor-reported existing failure (`markdown session list renders a GFM ordered list...`) does not reproduce locally or in CI. The new regression test asserts the border-l2/l3 tokens are referenced, `.fsr-btn-primary` uses `--dsw-alias-label-primary-foreground`, and every `.fsr-ok` / `.fsr-err` colour declaration is a `color-mix(in srgb, ...)` combining its state token with `--dsw-alias-label-primary`; it was checked to fail when `.fsr-err` is reverted to the raw token.
+
 ## [0.27.2] - 2026-12-16
 
 ### Changed
