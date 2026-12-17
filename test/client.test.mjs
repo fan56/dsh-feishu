@@ -657,6 +657,29 @@ test('client: the rendered page carries role=switch controls with aria-checked',
   assert.ok(checked.includes(true) && checked.includes(false), 'both states render')
 })
 
+test('client: page colours use theme tokens the host defines, so dark mode stays readable', () => {
+  assert.doesNotMatch(source, /--dsw-alias-border-secondary/, 'the host defines no such token; its fallback is invisible on a dark page')
+  assert.match(source, /var\(--dsw-alias-border-l2,/, 'cards and rows use the border-l2 token the host defines')
+  assert.match(source, /var\(--dsw-alias-border-l3,/, 'controls and badges use the border-l3 token the host defines')
+  const ruleBodies = (name) => [...source.matchAll(new RegExp(`\\.${name}\\{([^}]*)\\}`, 'g'))].map((m) => m[1])
+  const colorDecls = (name) => {
+    const decls = ruleBodies(name)
+      .flatMap((body) => body.split(';'))
+      .map((decl) => decl.trim())
+      .filter((decl) => decl.startsWith('color:'))
+    assert.ok(decls.length > 0, `.${name} declares a colour`)
+    return decls
+  }
+  assert.ok(colorDecls('fsr-btn-primary').some((decl) => decl.startsWith('color:var(--dsw-alias-label-primary-foreground,')), 'brand-primary is near-white in dark mode')
+  for (const [name, token] of [['fsr-ok', '--dsw-alias-state-success-primary'], ['fsr-err', '--dsw-alias-state-error-primary']]) {
+    for (const decl of colorDecls(name)) {
+      assert.match(decl, /^color:color-mix\(in srgb,/, `.${name} mixes its state colour for contrast`)
+      assert.ok(decl.includes(token), `.${name} derives from ${token}`)
+      assert.ok(decl.includes('--dsw-alias-label-primary'), `.${name} mixes in the host label colour`)
+    }
+  }
+})
+
 test('client: standalone main panel gets the bounded-scroll class; Plugins row does not', async () => {
   const { captured } = loadClient()
   const ctx = fakeCtx()
