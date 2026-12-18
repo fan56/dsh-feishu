@@ -3,6 +3,18 @@
 All notable changes to dsh-feishu are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.28.1] - 2026-12-18
+
+### Fixed
+- **Primary button labels and inactive tabs are readable again in the real host.** The scoped reset `.fsr-page button,…{font:inherit;color:inherit}` (specificity 0,1,1) outranked every component class (0,1,0), so primary button text inherited page ink instead of the button's own foreground (light 2.43:1, dark 1.86:1) and inactive tabs were flattened to 14px/400. The reset is now `.fsr-page :where(button,input,select,textarea){font:inherit;color:inherit}` (specificity 0,1,0 and earlier in the sheet), restoring the primary button text, tab typography (13px; 550 inactive / 650 active), switch and input/textarea font metrics.
+- **The panel now uses its own approved light/dark palette (方案 B 斯堪的纳维亚冷调) instead of host theme colours**, switching through the host's dark-mode flag (`body[data-ds-dark-theme]`) while keeping host geometry variables. All tokens are taken from the reviewed prototype: light `--fsr-accent:#0C5B66` / `--fsr-accent-ink:#FFFFFF` / `--fsr-bg:#F4F6F8` / `--fsr-ink:#14212B`; dark `--fsr-accent:#74C7D0` / `--fsr-accent-ink:#0A1B1E` / `--fsr-bg:#121417` / `--fsr-ink:#E8EEF2`, with matching surfaces, lines, status colours and focus rings. Primary buttons use the accent fill + accent ink, switches use accent tracks with accent-ink thumbs, the version chip uses accent-soft/accent, and the offset/clearance/container geometry is unchanged. Host `--dsw-*` tokens remain only in the three legacy rules locked by `test/client.test.mjs` (`.fsr-btn-primary`, `.fsr-ok`, `.fsr-err`) and as border fallbacks.
+
+### Added
+- **`npm run check:panel`** (`scripts/check-panel-contrast.mjs` + bundled mount stub `scripts/panel-contrast-harness/`): local, non-CI script that loads the built `lib/client.js` and host stylesheets/React from this repo's `node_modules` (after `link-dsh-closure`) into a temp harness, mounts the panel in light and dark, and asserts ≥ 4.5:1 text contrast, non-reset winning colour rules, and font metrics (tabs 13px / 550 inactive / 650 active, input 13px, textarea 12px) for the main controls while printing computed colours and winning selectors. Not wired into `npm test` / `npm run check` (no browser in CI).
+
+### Tests
+- 859 unit tests pass, 0 fail; clean typecheck and build; `npm run check:panel` passes in light and dark (13 controls each). `test/client-redesign.test.mjs` (22 tests) scans every rule for any `.fsr-page`-ancestor element selector outside `:where()` that declares colour/font, requires the primary button text to use `--fsr-accent-ink` (never `inherit`), requires the prototype light/dark accent tokens, and keeps the existing `test/client.test.mjs` assertions unchanged.
+
 ## [0.28.0] - 2026-12-18
 
 ### Changed

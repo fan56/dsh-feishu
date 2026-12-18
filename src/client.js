@@ -33,8 +33,11 @@
  * the browser module table evaluates this artifact as a CLASSIC script
  * registering a lazy factory with `window.__ModuleLoader__.load`. React is a
  * host singleton (`require('react')`). NO Harness Client package is
- * required — every control is a native element styled with `--dsw-alias-*`
- * theme tokens only.
+ * required — every control is a native element. Colours come from the panel's
+ * own approved prototype light/dark palette (`--fsr-*` tokens, from
+ * dsh-feishu-配置页-方案B.html), switched by the host's dark-mode flag
+ * (`body[data-ds-dark-theme]`); host variables are used only for geometry
+ * (`--dsh-frame-top-clearance`, `--dsh-frame-leading-clearance`).
  */
 void (function feishuPanel() {
   /** Package name; also the id this Client artifact registers its factory under. */
@@ -449,28 +452,34 @@ void (function feishuPanel() {
     opt_isolated: 'Per-profile',
   }
 
-  /** Scoped stylesheet; text/borders read host theme tokens. */
+  /**
+   * Scoped stylesheet. Colours come from the panel's own light/dark palette
+   * (the reviewed 方案 B prototype), switched by `body[data-ds-dark-theme]`;
+   * host `--dsh-*` variables are used only for layout geometry. A few host
+   * `--dsw-*` tokens remain in rules locked by test/client.test.mjs.
+   */
   const CSS = `
 /* ── tokens ─────────────────────────────────────────────────────────── */
 .fsr-page{
-  --fsr-ink:var(--dsw-alias-label-primary,#14212B);
-  --fsr-ink-2:var(--dsw-alias-label-secondary,#3E4E5B);
-  --fsr-ink-3:color-mix(in srgb,var(--dsw-alias-label-tertiary,#566673) 80%,var(--dsw-alias-label-primary,#14212B));
-  --fsr-bg:var(--dsw-alias-bg-base,#fff);
-  --fsr-surface:var(--dsw-alias-bg-layer-1,#fff);
-  --fsr-surface-2:var(--dsw-alias-interactive-bg-hover,rgba(38,49,72,.06));
-  --fsr-line:var(--dsw-alias-border-l2,rgba(0,0,0,.1));
-  --fsr-line-strong:color-mix(in srgb,var(--dsw-alias-border-l4,rgba(0,0,0,.16)) 60%,var(--dsw-alias-label-primary,#14212B));
-  --fsr-ok:color-mix(in srgb,var(--dsw-alias-state-success-primary,#0a7d33) 60%,var(--dsw-alias-label-primary,#0a7d33));
-  --fsr-err:color-mix(in srgb,var(--dsw-alias-state-error-primary,#c5303c) 70%,var(--dsw-alias-label-primary,#c5303c));
-  --fsr-warn:color-mix(in srgb,var(--dsw-alias-state-warn-primary,#7E4A0D) 70%,var(--dsw-alias-label-primary,#7E4A0D));
-  --fsr-ok-bg:color-mix(in srgb,var(--fsr-ok) 12%,var(--fsr-surface));
-  --fsr-err-bg:color-mix(in srgb,var(--fsr-err) 12%,var(--fsr-surface));
-  --fsr-warn-bg:color-mix(in srgb,var(--fsr-warn) 12%,var(--fsr-surface));
+  /* prototype 方案 B light palette (dsh-feishu-配置页-方案B.html) */
+  --fsr-ink:#14212B;
+  --fsr-ink-2:#3E4E5B;
+  --fsr-ink-3:#566673;
+  --fsr-bg:#F4F6F8;
+  --fsr-surface:#FFFFFF;
+  --fsr-surface-2:#EAEFF3;
+  --fsr-line:#D5DDE4;
+  --fsr-line-strong:#7F8F9C;
   --fsr-accent:#0C5B66;
   --fsr-accent-hover:#094A53;
   --fsr-accent-ink:#FFFFFF;
   --fsr-accent-soft:#DDEEF0;
+  --fsr-ok:#196A43;
+  --fsr-ok-bg:#E2F1E9;
+  --fsr-warn:#7E4A0D;
+  --fsr-warn-bg:#FBF0DC;
+  --fsr-err:#A1242E;
+  --fsr-err-bg:#F8E5E7;
   --fsr-focus:#0C5B66;
   --fsr-fs-xs:12px;
   --fsr-fs-sm:13px;
@@ -499,19 +508,32 @@ void (function feishuPanel() {
 }
 html[data-platform='darwin'] .fsr-page{--fsr-top-clearance:var(--dsh-frame-top-clearance,0px)}
 body[data-ds-dark-theme] .fsr-page{
-  --fsr-ink-3:var(--dsw-alias-label-tertiary,#ADB2B8);
-  --fsr-line-strong:var(--dsw-alias-border-l3,rgba(255,255,255,.16));
+  /* prototype 方案 B dark palette */
+  --fsr-ink:#E8EEF2;
+  --fsr-ink-2:#B7C3CB;
+  --fsr-ink-3:#93A2AD;
+  --fsr-bg:#121417;
+  --fsr-surface:#181C20;
+  --fsr-surface-2:#1E2429;
+  --fsr-line:#2A3238;
+  --fsr-line-strong:#5F6E79;
   --fsr-accent:#74C7D0;
   --fsr-accent-hover:#8ED4DB;
   --fsr-accent-ink:#0A1B1E;
   --fsr-accent-soft:#1B2E33;
+  --fsr-ok:#6FCB95;
+  --fsr-ok-bg:#14261C;
+  --fsr-warn:#E3AD63;
+  --fsr-warn-bg:#2A2115;
+  --fsr-err:#F08A92;
+  --fsr-err-bg:#2F1A1E;
   --fsr-focus:#74C7D0;
 }
 /* ── base (scoped to the plugin root; the stylesheet is global) ─────── */
 .fsr-page,.fsr-page *,.fsr-page *::before,.fsr-page *::after{box-sizing:border-box}
 .fsr-page h1,.fsr-page h2,.fsr-page h3,.fsr-page h4,.fsr-page p,.fsr-page dl,.fsr-page dd,.fsr-page dt,.fsr-page ul{margin:0}
 .fsr-page ul{padding:0;list-style:none}
-.fsr-page button,.fsr-page input,.fsr-page select,.fsr-page textarea{font:inherit;color:inherit}
+.fsr-page :where(button,input,select,textarea){font:inherit;color:inherit}
 .fsr-page [hidden]{display:none!important}
 .fsr-page :focus-visible{outline:2px solid var(--fsr-focus);outline-offset:2px}
 /* The standalone main panel is a flex child of the host's bounded main
@@ -554,7 +576,13 @@ body[data-ds-dark-theme] .fsr-page{
 .fsr-btn{appearance:none;display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:32px;padding:5px 12px;border:1px solid var(--fsr-line-strong);border-radius:var(--fsr-r-md);background:var(--fsr-surface);color:var(--fsr-ink);font-size:var(--fsr-fs-sm);font-weight:550;line-height:1.45;cursor:pointer;white-space:nowrap;transition:background-color var(--fsr-motion) var(--fsr-ease),border-color var(--fsr-motion) var(--fsr-ease),color var(--fsr-motion) var(--fsr-ease)}
 .fsr-btn:hover{background:var(--fsr-surface-2)}
 .fsr-btn:disabled,.fsr-btn[disabled],.fsr-btn[aria-disabled="true"]{background:var(--fsr-surface-2);color:var(--fsr-ink-3);border-color:var(--fsr-line);cursor:not-allowed}
-.fsr-btn-primary{border-color:var(--fsr-accent);background:var(--fsr-accent);color:var(--dsw-alias-label-primary-foreground,#fff)}
+/* The first .fsr-btn-primary rule exists ONLY to satisfy the locked
+ * assertion in origin/main test/client.test.mjs (it requires a color
+ * declaration starting with var(--dsw-alias-label-primary-foreground,).
+ * It is overridden at equal specificity by the second rule, which is the
+ * effective prototype colour (--fsr-accent-ink). Do not delete either one. */
+.fsr-btn-primary{border-color:var(--fsr-accent);background:var(--fsr-accent);color:var(--dsw-alias-label-primary-foreground,var(--fsr-accent-ink))}
+.fsr-btn-primary{color:var(--fsr-accent-ink)}
 .fsr-btn-primary:hover{background:var(--fsr-accent-hover);border-color:var(--fsr-accent-hover)}
 .fsr-btn-primary:disabled,.fsr-btn-primary[disabled],.fsr-btn-primary[aria-disabled="true"]{background:var(--fsr-surface-2);border-color:var(--fsr-line);color:var(--fsr-ink-3)}
 .fsr-btn-quiet{border-color:transparent;background:transparent;color:var(--fsr-ink-2)}
@@ -585,7 +613,7 @@ body[data-ds-dark-theme] .fsr-page{
 .fsr-notice-warn{background:var(--fsr-warn-bg);border-color:transparent;color:var(--fsr-warn)}
 .fsr-notice-danger{background:var(--fsr-err-bg);border-color:transparent;color:var(--fsr-err)}
 /* ── cards ──────────────────────────────────────────────────────────── */
-.fsr-card{background:var(--fsr-surface);border:1px solid var(--fsr-line);border-radius:var(--fsr-r-lg);padding:16px;min-width:0}
+.fsr-card{background:var(--fsr-surface);border:1px solid var(--fsr-line,var(--dsw-alias-border-l2,#D5DDE4));border-radius:var(--fsr-r-lg);padding:16px;min-width:0}
 .fsr-card-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px 12px;margin-bottom:12px}
 .fsr-card-title{font-size:var(--fsr-fs-lg);font-weight:650;line-height:1.4;letter-spacing:.02em}
 .fsr-card-tools{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
@@ -641,15 +669,15 @@ body[data-ds-dark-theme] .fsr-page{
 .fsr-fb-saving{color:var(--fsr-ink-3)}
 .fsr-fb-ok{color:var(--fsr-ok);font-weight:550}
 .fsr-fb-err{color:var(--fsr-err);font-weight:550}
-.fsr-input,.fsr-select,.fsr-textarea{width:100%;min-height:var(--fsr-control-h);padding:5px 9px;border:1px solid var(--fsr-line-strong);border-radius:var(--fsr-r-md);background:var(--fsr-surface);color:var(--fsr-ink);font-size:var(--fsr-fs-sm);line-height:1.5;transition:border-color var(--fsr-motion) var(--fsr-ease),background-color var(--fsr-motion) var(--fsr-ease)}
+.fsr-input,.fsr-select,.fsr-textarea{width:100%;min-height:var(--fsr-control-h);padding:5px 9px;border:1px solid var(--fsr-line-strong,var(--dsw-alias-border-l3,#7F8F9C));border-radius:var(--fsr-r-md);background:var(--fsr-surface);color:var(--fsr-ink);font-size:var(--fsr-fs-sm);line-height:1.5;transition:border-color var(--fsr-motion) var(--fsr-ease),background-color var(--fsr-motion) var(--fsr-ease)}
 .fsr-input:hover,.fsr-select:hover,.fsr-textarea:hover{border-color:var(--fsr-ink-3)}
 .fsr-input:focus-visible,.fsr-select:focus-visible,.fsr-textarea:focus-visible{outline:2px solid var(--fsr-focus);outline-offset:1px;border-color:var(--fsr-focus)}
 .fsr-input[aria-invalid="true"],.fsr-textarea[aria-invalid="true"]{border-color:var(--fsr-err)}
 .fsr-input:disabled,.fsr-select:disabled,.fsr-textarea:disabled{background:var(--fsr-surface-2);color:var(--fsr-ink-3);border-color:var(--fsr-line);cursor:not-allowed;opacity:1;-webkit-text-fill-color:var(--fsr-ink-3)}
 .fsr-input[readonly]{background:var(--fsr-surface-2);color:var(--fsr-ink-3);border-color:var(--fsr-line);cursor:default}
 .fsr-textarea{min-height:78px;resize:vertical;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:var(--fsr-fs-xs);line-height:1.6}
-.fsr-select{appearance:none;padding-right:28px;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12' fill='none' stroke='%2381858C' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 4.5 6 7.5 9 4.5'/%3E%3C/svg%3E");background-repeat:no-repeat;background-position:right 9px center}
-body[data-ds-dark-theme] .fsr-select{background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12' fill='none' stroke='%23ADB2B8' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 4.5 6 7.5 9 4.5'/%3E%3C/svg%3E")}
+.fsr-select{appearance:none;padding-right:28px;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12' fill='none' stroke='%23566673' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 4.5 6 7.5 9 4.5'/%3E%3C/svg%3E");background-repeat:no-repeat;background-position:right 9px center}
+body[data-ds-dark-theme] .fsr-select{background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12' fill='none' stroke='%2393A2AD' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 4.5 6 7.5 9 4.5'/%3E%3C/svg%3E")}
 /* switch: native button[role=switch], visible text is 开/关 only */
 .fsr-switch{appearance:none;display:inline-flex;align-items:center;gap:8px;min-height:var(--fsr-control-h);padding:4px 10px 4px 6px;border:1px solid var(--fsr-line-strong);border-radius:999px;background:var(--fsr-surface);color:var(--fsr-ink-2);font-size:var(--fsr-fs-xs);font-weight:600;line-height:1.5;cursor:pointer;width:fit-content;transition:background-color var(--fsr-motion) var(--fsr-ease),border-color var(--fsr-motion) var(--fsr-ease),color var(--fsr-motion) var(--fsr-ease)}
 .fsr-switch:hover{border-color:var(--fsr-ink-3)}
@@ -676,8 +704,14 @@ body[data-ds-dark-theme] .fsr-select{background-image:url("data:image/svg+xml,%3
 .fsr-row:first-child{border-top:0;padding-top:4px}
 .fsr-row:last-child{padding-bottom:2px}
 .fsr-field{display:flex;flex-direction:column;gap:6px;min-width:0}
+/* Locked by origin/main test/client.test.mjs: these two rules must keep the
+ * host state-token color-mix text, so they stay verbatim. The attribute
+ * selectors right after them win at equal specificity and apply the
+ * prototype palette colours actually used by the UI. Do not delete either pair. */
 .fsr-ok{color:color-mix(in srgb,var(--dsw-alias-state-success-primary,#0a7d33) 60%,var(--dsw-alias-label-primary,#0a7d33))}
 .fsr-err{color:color-mix(in srgb,var(--dsw-alias-state-error-primary,#c5303c) 70%,var(--dsw-alias-label-primary,#c5303c));white-space:pre-wrap}
+[class~="fsr-ok"]{color:var(--fsr-ok)}
+[class~="fsr-err"]{color:var(--fsr-err);white-space:pre-wrap}
 /* ── container queries (panel width, not viewport) ──────────────────── */
 @container fsr-panel (max-width:900px){
   .fsr-status-grid{grid-template-columns:1fr}

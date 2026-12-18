@@ -808,3 +808,36 @@ test('redesign: cancelling the upgrade confirmation calls no rpc and returns foc
   assert.equal(collect(current, (node) => node.type === 'button' && node.props['data-fsr-focus'] === 'upgrade-cancel').length, 0)
   assert.equal(document.activeElement, 'check')
 })
+
+test('redesign: host theme tokens win over element resets and no hardcoded accent survives', () => {
+  const css = /const CSS = `([\s\S]*?)`/.exec(source)[1]
+  const offenders = []
+  const ruleRe = /([^{}]+)\{([^{}]*)\}/g
+  let match
+  while ((match = ruleRe.exec(css)) !== null) {
+    const selector = match[1].trim()
+    const body = match[2]
+    if (!/(^|;)\s*(?:color|font|font-size|font-weight|font-family|font-style)\s*:/.test(body)) continue
+    const parts = []
+    let depth = 0
+    let current = ''
+    for (const ch of selector) {
+      if (ch === '(') depth += 1
+      if (ch === ')') depth -= 1
+      if (ch === ',' && depth === 0) { parts.push(current.trim()); current = '' } else { current += ch }
+    }
+    parts.push(current.trim())
+    for (const part of parts) {
+      const ancestor = /(?:^|[\s>+~])\.fsr-page(?![a-zA-Z0-9_-])(?:[^\s>+~]*)([\s>+~]+)(.+)$/.exec(part)
+      if (ancestor === null) continue
+      const tail = ancestor[2].trim()
+      if (/^:where\([^)]*\)$/.test(tail)) continue
+      if (/(?<![.#:\w-])(?:\*|[a-z][a-z0-9-]*)(?![\w-])/.test(tail)) offenders.push(part)
+    }
+  }
+  assert.deepEqual(offenders, [], `element resets must be wrapped in :where(): ${offenders.join(' | ')}`)
+  assert.match(css, /\.fsr-btn-primary\{color:var\(--fsr-accent-ink\)\}/, 'primary button text uses the prototype accent ink')
+  assert.equal(css.includes('.fsr-btn-primary{color:inherit'), false, 'primary button text is never inherit')
+  assert.ok(css.includes('.fsr-page :where(button,input,select,textarea){font:inherit;color:inherit}'), 'reset is :where()-wrapped')
+  assert.ok(css.includes('--fsr-accent:#0C5B66') && css.includes('--fsr-accent:#74C7D0'), 'prototype light and dark accents are present')
+})

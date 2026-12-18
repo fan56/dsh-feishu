@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="zh-CN" data-platform="darwin">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- Host stylesheets: copy from the target repo's node_modules into assets/ (see README). -->
+<link rel="stylesheet" href="assets/design-platform.css">
+<link rel="stylesheet" href="assets/base.css">
+<style>
+  /* Approximates the host AppFrame rules (frame / sidebarCol / centerCol / mainPanel).
+     Replace class names or spacing only if the target host frame differs. */
+  html, body { height: 100%; }
+  body { margin: 0; background: var(--dsw-alias-bg-base); color: var(--dsw-alias-label-primary); font-family: var(--dsw-font-family); font-size: 14px; }
+  .frame { position: relative; display: grid; grid-template-columns: 240px minmax(0, 1fr); height: 100%; box-sizing: border-box; overflow: hidden; background: var(--dsw-alias-bg-base); }
+  .sidebarCol { grid-column: 1; grid-row: 1; min-width: 0; overflow: hidden; background: var(--dsw-specific-sidebar-fill, var(--dsw-alias-bg-layer-2)); border-right: 0.5px solid var(--dsw-alias-border-l3); padding: 64px 16px 16px; box-sizing: border-box; color: var(--dsw-alias-label-secondary); font-size: 13px; }
+  .side-item { padding: 8px 10px; border-radius: 8px; margin-bottom: 4px; }
+  .side-item.active { background: var(--dsw-alias-interactive-bg-hover, rgba(38,49,72,.06)); color: var(--dsw-alias-label-primary); font-weight: 600; }
+  .centerCol { grid-column: 2; grid-row: 1; min-width: 0; display: flex; flex-direction: column; overflow: hidden; background: var(--dsw-alias-bg-base); }
+  html[data-platform='darwin'] .centerCol { background: var(--dsw-alias-bg-base); border-left: 0.5px solid var(--dsw-alias-border-l3); }
+  html[data-platform='darwin'][data-sidebar-collapsed] .centerCol { border-left: none; }
+  .mainPanel { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; }
+  @media (max-width: 900px) {
+    .frame { grid-template-columns: minmax(0, 1fr); }
+    .sidebarCol { display: none; }
+    .centerCol { grid-column: 1; }
+  }
+  .rowScroll { height: 100%; overflow-y: auto; box-sizing: border-box; }
+  .rowInner { max-width: 960px; margin: 0 auto; padding: 48px 24px 56px; box-sizing: border-box; }
+  .host-row-head { border-bottom: 1px solid var(--dsw-alias-border-l2); padding-bottom: 16px; margin-bottom: 24px; }
+  .host-crumb { font-size: 12px; color: var(--dsw-alias-label-tertiary); margin-bottom: 8px; }
+  .host-row-title { font-size: 20px; font-weight: 650; margin: 0 0 6px; }
+  .host-row-desc { font-size: 13px; color: var(--dsw-alias-label-secondary); margin: 0; }
+</style>
+</head>
+<body>
+<div id="app"></div>
+<!-- loader.js defines window.__ModuleLoader__; host chunks come from assets/ -->
+<script src="loader.js"></script>
+<script src="assets/client.rolldown-runtime.js"></script>
+<script src="assets/client.react.js"></script>
+<script src="assets/client.react-dom.js"></script>
+<script src="assets/client.react-dom-client.js"></script>
+<!-- plugin-client.js = the plugin's built client artifact (lib/client.js in dsh-feishu) -->
+<script src="assets/plugin-client.js"></script>
+<script src="harness.js"></script>
+</body>
+</html>

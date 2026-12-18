@@ -38,6 +38,7 @@
     "link-closure": "node scripts/link-dsh-closure.mjs",
     "build": "tsc -p tsconfig.json && node scripts/copy-client.mjs",
     "check": "tsc --noEmit -p tsconfig.json",
+    "check:panel": "node scripts/check-panel-contrast.mjs",
     "precheck": "node scripts/link-dsh-closure.mjs",
     "pretest": "npm run build",
     "test": "node --test test/*.test.mjs",
