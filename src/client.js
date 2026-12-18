@@ -454,12 +454,12 @@ void (function feishuPanel() {
 .fsr-page{
   --fsr-ink:var(--dsw-alias-label-primary,#14212B);
   --fsr-ink-2:var(--dsw-alias-label-secondary,#3E4E5B);
-  --fsr-ink-3:var(--dsw-alias-label-tertiary,#566673);
+  --fsr-ink-3:color-mix(in srgb,var(--dsw-alias-label-tertiary,#566673) 80%,var(--dsw-alias-label-primary,#14212B));
   --fsr-bg:var(--dsw-alias-bg-base,#fff);
   --fsr-surface:var(--dsw-alias-bg-layer-1,#fff);
   --fsr-surface-2:var(--dsw-alias-interactive-bg-hover,rgba(38,49,72,.06));
   --fsr-line:var(--dsw-alias-border-l2,rgba(0,0,0,.1));
-  --fsr-line-strong:var(--dsw-alias-border-l3,rgba(0,0,0,.15));
+  --fsr-line-strong:color-mix(in srgb,var(--dsw-alias-border-l4,rgba(0,0,0,.16)) 60%,var(--dsw-alias-label-primary,#14212B));
   --fsr-ok:color-mix(in srgb,var(--dsw-alias-state-success-primary,#0a7d33) 60%,var(--dsw-alias-label-primary,#0a7d33));
   --fsr-err:color-mix(in srgb,var(--dsw-alias-state-error-primary,#c5303c) 70%,var(--dsw-alias-label-primary,#c5303c));
   --fsr-warn:color-mix(in srgb,var(--dsw-alias-state-warn-primary,#7E4A0D) 70%,var(--dsw-alias-label-primary,#7E4A0D));
@@ -485,6 +485,7 @@ void (function feishuPanel() {
   --fsr-ease:cubic-bezier(0.2,0,0,1);
   --fsr-content-max:1040px;
   --fsr-pad-x:24px;
+  --fsr-topbar-h:60px;
   display:flex;
   flex-direction:column;
   gap:0;
@@ -495,6 +496,8 @@ void (function feishuPanel() {
   letter-spacing:.01em;
 }
 body[data-ds-dark-theme] .fsr-page{
+  --fsr-ink-3:var(--dsw-alias-label-tertiary,#ADB2B8);
+  --fsr-line-strong:var(--dsw-alias-border-l3,rgba(255,255,255,.16));
   --fsr-accent:#74C7D0;
   --fsr-accent-hover:#8ED4DB;
   --fsr-accent-ink:#0A1B1E;
@@ -513,9 +516,9 @@ body[data-ds-dark-theme] .fsr-page{
  * the host (overflow:hidden) clips its lower rows — the config forms below
  * the fold are unreachable. Bound it to the panel and scroll INSIDE it. The
  * Plugins row page keeps the plain fsr-page class (its own host scrolls). */
-.fsr-page-standalone{box-sizing:border-box;flex:1 1 0%;min-height:0;overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;scroll-padding-top:64px}
+.fsr-page-standalone{box-sizing:border-box;flex:1 1 0%;min-height:0;overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;scroll-padding-top:calc(var(--dsh-frame-top-clearance, 0px) + var(--fsr-topbar-h) + 8px)}
 .fsr-page-standalone>*{flex-shrink:0}
-.fsr-page-standalone .fsr-card,.fsr-page-standalone .fsr-row{scroll-margin-top:64px}
+.fsr-page-standalone .fsr-card,.fsr-page-standalone .fsr-row{scroll-margin-top:calc(var(--dsh-frame-top-clearance, 0px) + var(--fsr-topbar-h) + 8px)}
 /* ── utilities ──────────────────────────────────────────────────────── */
 .fsr-code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:var(--fsr-fs-xs);letter-spacing:0}
 .fsr-break{overflow-wrap:anywhere}
@@ -709,6 +712,9 @@ body[data-ds-dark-theme] .fsr-select{background-image:url("data:image/svg+xml,%3
     .fsr-card{padding:14px}
     .fsr-metric{padding:10px 12px}
   }
+}
+@media (max-width:767px){
+  .fsr-page{--fsr-topbar-h:86px}
 }
 @media (prefers-reduced-motion:reduce){
   .fsr-page,.fsr-page *,.fsr-page *::before,.fsr-page *::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important;scroll-behavior:auto!important}

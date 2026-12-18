@@ -458,6 +458,12 @@ test('redesign: stylesheet hygiene keeps prototype mechanisms out and container/
   assert.ok(source.includes('--dsh-frame-top-clearance'))
   assert.match(source, /\.fsr-page-standalone\{[^}]*overflow-y:auto/)
   assert.ok(source.includes('.fsr-page-standalone>*{flex-shrink:0}'))
+  const css = /const CSS = `([\s\S]*?)`/.exec(source)[1]
+  const scrollPad = 'calc(var(--dsh-frame-top-clearance, 0px) + var(--fsr-topbar-h) + 8px)'
+  assert.ok(css.includes(`scroll-padding-top:${scrollPad}`), 'scroll padding accounts for darwin clearance + topbar height')
+  assert.ok(css.includes(`scroll-margin-top:${scrollPad}`), 'scroll margin accounts for darwin clearance + topbar height')
+  assert.ok(css.includes('--fsr-topbar-h:60px'), 'single-line topbar tier')
+  assert.ok(css.includes('--fsr-topbar-h:86px'), 'two-line narrow topbar tier')
 })
 
 test('redesign: component rules hold no bare colour literals outside token blocks and host fallbacks', () => {
