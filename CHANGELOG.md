@@ -3,6 +3,19 @@
 All notable changes to dsh-feishu are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.28.1] - 2026-12-18
+
+### Fixed
+- **Buttons and tabs in the real host no longer lose their text colour to the plugin's own element reset.** The scoped reset `.fsr-page button,…{font:inherit;color:inherit}` (specificity 0,1,1) outranked every component class (0,1,0), so primary button labels inherited page ink on the accent fill (light 2.43:1, dark 1.86:1) and inactive tabs were flattened to 14px/400. It is now `.fsr-page :where(button,input,select,textarea){font:inherit;color:inherit}` (specificity 0,1,0, same as component classes and earlier in the sheet), restoring primary button text (`--dsw-alias-label-primary-foreground`), quiet/secondary button colours, tab typography (13px; 500 inactive / 600 active), switch and input/textarea font metrics.
+- **Panel controls now use the host theme tokens instead of the hardcoded teal accent** (`#0C5B66` / `#74C7D0` and `--fsr-accent*` removed): primary button background `--dsw-alias-button-primary-fill`, text `--dsw-alias-label-primary-foreground`, hover `--dsw-alias-button-primary-hover`; secondary button background `--dsw-alias-bg-layer-1`, text `--dsw-alias-label-primary`, border `--dsw-alias-border-l3`, hover `--dsw-alias-interactive-bg-hover`; quiet button transparent with `--dsw-alias-label-secondary`; tab track `--dsw-alias-interactive-bg-hover` with active block `--dsw-alias-bg-layer-1` + border-l3 and label-secondary/label-primary text; switch off track border-l3, on track `--dsw-alias-brand-primary`, thumbs `--dsw-alias-switch-thumb` / `--dsw-alias-label-primary-foreground`; version/accent chips use `--dsw-alias-bg-module-platform` + label-secondary; badges use the host neutral Tag recipe and readability-first state mixes (ok 50%, warn 50%, error 70% mixed with label-primary); focus ring uses `--dsw-focus-ring-color` with `--dsw-alias-state-business-primary` fallback. All values flip through the host tokens in dark mode (`body[data-ds-dark-theme]`).
+- **Dark-mode primary button contrast** follows from the same host fill/foreground pair: `--dsw-alias-button-primary-fill` flips to near-white with dark foreground (18.08:1), instead of light text on the bright accent (1.86:1); light mode is 18.90:1.
+
+### Added
+- **`npm run check:panel`** (`scripts/check-panel-contrast.mjs`): local, non-CI script that loads the built `lib/client.js` into the host-style harness, mounts the panel in light and dark, and asserts ≥ 4.5:1 text contrast for primary/secondary/quiet buttons, selected/unselected tabs, switches on/off, all badge states, inputs and textareas while printing computed colours, font metrics and winning selectors. Not wired into `npm test` / `npm run check` (no browser in CI).
+
+### Tests
+- 859 unit tests pass, 0 fail; clean typecheck and build; `npm run check:panel` passes in light and dark. New regression assertions in `test/client-redesign.test.mjs` (22 tests total) forbid element-selector resets outside `:where()` from declaring colour/font, require the primary button colour token to be `--dsw-alias-label-primary-foreground`, and reject `#0C5B66`, `#74C7D0` and `--fsr-accent` in the source. Existing `test/client.test.mjs` assertions are unchanged.
+
 ## [0.28.0] - 2026-12-18
 
 ### Changed

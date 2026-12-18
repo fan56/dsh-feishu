@@ -808,3 +808,28 @@ test('redesign: cancelling the upgrade confirmation calls no rpc and returns foc
   assert.equal(collect(current, (node) => node.type === 'button' && node.props['data-fsr-focus'] === 'upgrade-cancel').length, 0)
   assert.equal(document.activeElement, 'check')
 })
+
+test('redesign: host theme tokens win over element resets and no hardcoded accent survives', () => {
+  const css = /const CSS = `([\s\S]*?)`/.exec(source)[1]
+  const offenders = []
+  const ruleRe = /([^{}]+)\{([^{}]*)\}/g
+  let match
+  while ((match = ruleRe.exec(css)) !== null) {
+    const selector = match[1].trim()
+    const body = match[2]
+    if (selector.includes(':where(')) continue
+    if (/\{[^{}]*$/.test(selector)) continue
+    const elements = selector.split(',').map((part) => part.trim()).filter((part) =>
+      /^\.fsr-page\s+(?:button|input|select|textarea|h[1-6]|p|dl|dt|dd|ul|li|label|a|svg|span|div)\b/.test(part))
+    if (elements.length === 0) continue
+    if (/(^|;)\s*(?:color|font|font-size|font-weight|font-family|font-style)\s*:/.test(body)) {
+      offenders.push(selector)
+    }
+  }
+  assert.deepEqual(offenders, [], `element resets must be wrapped in :where(): ${offenders.join(' | ')}`)
+  assert.match(css, /\.fsr-btn-primary\{[^}]*color:var\(--dsw-alias-label-primary-foreground,/, 'primary button text uses the host foreground token')
+  assert.equal(source.includes('#0C5B66'), false, 'no hardcoded light accent')
+  assert.equal(source.includes('#74C7D0'), false, 'no hardcoded dark accent')
+  assert.equal(source.includes('--fsr-accent'), false, 'no local accent variables left in controls')
+  assert.ok(css.includes('.fsr-page :where(button,input,select,textarea){font:inherit;color:inherit}'), 'reset is :where()-wrapped')
+})
