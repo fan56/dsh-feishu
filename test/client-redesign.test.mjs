@@ -817,13 +817,22 @@ test('redesign: host theme tokens win over element resets and no hardcoded accen
   while ((match = ruleRe.exec(css)) !== null) {
     const selector = match[1].trim()
     const body = match[2]
-    if (selector.includes(':where(')) continue
-    if (/\{[^{}]*$/.test(selector)) continue
-    const elements = selector.split(',').map((part) => part.trim()).filter((part) =>
-      /^\.fsr-page\s+(?:button|input|select|textarea|h[1-6]|p|dl|dt|dd|ul|li|label|a|svg|span|div)\b/.test(part))
-    if (elements.length === 0) continue
-    if (/(^|;)\s*(?:color|font|font-size|font-weight|font-family|font-style)\s*:/.test(body)) {
-      offenders.push(selector)
+    if (!/(^|;)\s*(?:color|font|font-size|font-weight|font-family|font-style)\s*:/.test(body)) continue
+    const parts = []
+    let depth = 0
+    let current = ''
+    for (const ch of selector) {
+      if (ch === '(') depth += 1
+      if (ch === ')') depth -= 1
+      if (ch === ',' && depth === 0) { parts.push(current.trim()); current = '' } else { current += ch }
+    }
+    parts.push(current.trim())
+    for (const part of parts) {
+      const ancestor = /(?:^|[\s>+~])\.fsr-page(?![a-zA-Z0-9_-])(?:[^\s>+~]*)([\s>+~]+)(.+)$/.exec(part)
+      if (ancestor === null) continue
+      const tail = ancestor[2].trim()
+      if (/^:where\([^)]*\)$/.test(tail)) continue
+      if (/(?<![.#:\w-])(?:\*|[a-z][a-z0-9-]*)(?![\w-])/.test(tail)) offenders.push(part)
     }
   }
   assert.deepEqual(offenders, [], `element resets must be wrapped in :where(): ${offenders.join(' | ')}`)

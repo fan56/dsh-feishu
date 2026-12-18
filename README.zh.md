@@ -349,6 +349,7 @@ feishu」，指南会自动加载——先核查前置条件（飞书应用、�
 ```bash
 npm run check    # tsc --noEmit
 npm test         # 构建 + node --test（600+ 个纯逻辑单测）
+npm run check:panel  # 本地（非 CI）：用宿主样式 harness 检查浅/深主题对比度与字体度量（需 Playwright）
 ```
 
 ## 边界

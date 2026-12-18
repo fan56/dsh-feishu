@@ -386,6 +386,7 @@ config key table, the `DSH_FEISHU_*` env vars, and the runtime-state
 ```bash
 npm run check    # tsc --noEmit
 npm test         # build + node --test (600+ pure-logic unit tests)
+npm run check:panel  # local (non-CI): light/dark contrast + typography check against host styles via Playwright
 ```
 
 ## Boundaries

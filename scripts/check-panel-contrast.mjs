@@ -1,13 +1,16 @@
 #!/usr/bin/env node
 /**
- * Local (non-CI) contrast check for the settings panel against the real host
- * stylesheet harness. Loads the built `lib/client.js` into a copy of
- * `/tmp/skill-harness-run/harness/` and checks light + dark computed colours
- * for the main controls. Exits non-zero on any ratio below 4.5:1.
+ * Local (non-CI) contrast + typography check for the settings panel against
+ * the real host stylesheets. Self-contained: the mount stub lives in
+ * scripts/panel-contrast-harness/, and the host CSS/React assets are read
+ * from this repo's node_modules (run `node scripts/link-dsh-closure.mjs`
+ * first). Loads the built `lib/client.js`; checks light + dark computed
+ * colours (>= 4.5:1), winning colour rules, and font metrics. Exits non-zero
+ * on any failure.
  *
  * Usage: npm run check:panel
- * Env:   PANEL_HARNESS_DIR (default /tmp/skill-harness-run/harness)
- *        NODE_PATH (playwright), PLAYWRIGHT_CHROMIUM_EXECUTABLE (optional)
+ * Env:   NODE_PATH (playwright, if not directly resolvable),
+ *        PLAYWRIGHT_CHROMIUM_EXECUTABLE (optional)
  */
 import fs from 'node:fs'
 import os from 'node:os'
@@ -18,7 +21,11 @@ import { createRequire } from 'node:module'
 const here = path.dirname(fileURLToPath(import.meta.url))
 const repo = path.resolve(here, '..')
 const built = path.join(repo, 'lib', 'client.js')
-const harnessSrc = process.env.PANEL_HARNESS_DIR || '/tmp/skill-harness-run/harness'
+const harnessSrc = path.join(here, 'panel-contrast-harness')
+const themeStyles = path.join(repo, 'node_modules', '@deepseek-ai', 'dsh-client-ui-theme', 'src', 'styles')
+const reactLib = path.join(repo, 'node_modules', '@deepseek-ai', 'dsh-client-ui-react', 'lib')
+const hostCss = ['design-platform.css', 'base.css']
+const reactChunks = ['client.rolldown-runtime.js', 'client.react.js', 'client.react-dom.js', 'client.react-dom-client.js']
 
 function loadPlaywright() {
   const req = createRequire(import.meta.url)
@@ -32,7 +39,8 @@ function loadPlaywright() {
   for (const root of roots) {
     try { return createRequire(path.join(root, 'noop.js'))('playwright') } catch { /* next */ }
   }
-  throw new Error('playwright not found; set NODE_PATH to a node_modules directory that contains it')
+  console.error('FAIL: playwright not found. Install it locally or set NODE_PATH to a node_modules directory that contains it.')
+  process.exit(1)
 }
 
 function findChromium() {
@@ -54,14 +62,36 @@ if (!fs.existsSync(built)) {
   console.error('lib/client.js missing — run `npm run build` first')
   process.exit(1)
 }
-if (!fs.existsSync(path.join(harnessSrc, 'harness.html'))) {
-  console.error(`harness not found at ${harnessSrc}`)
+for (const file of ['harness.html', 'loader.js', 'harness.js']) {
+  if (!fs.existsSync(path.join(harnessSrc, file))) {
+    console.error(`FAIL: harness stub missing: ${path.join(harnessSrc, file)}`)
+    process.exit(1)
+  }
+}
+const missingAssets = [
+  ...hostCss.map((file) => path.join(themeStyles, file)),
+  ...reactChunks.map((file) => path.join(reactLib, file)),
+].filter((file) => !fs.existsSync(file))
+if (missingAssets.length > 0) {
+  console.error('FAIL: host assets not found (run `node scripts/link-dsh-closure.mjs` first):')
+  for (const file of missingAssets) console.error(`  missing ${file}`)
   process.exit(1)
 }
-
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'panel-contrast-'))
-fs.cpSync(harnessSrc, temp, { recursive: true })
+fs.mkdirSync(path.join(temp, 'assets'), { recursive: true })
+for (const file of ['harness.html', 'loader.js', 'harness.js']) {
+  fs.copyFileSync(path.join(harnessSrc, file), path.join(temp, file))
+}
+for (const file of hostCss) fs.copyFileSync(path.join(themeStyles, file), path.join(temp, 'assets', file))
+for (const file of reactChunks) fs.copyFileSync(path.join(reactLib, file), path.join(temp, 'assets', file))
 fs.copyFileSync(built, path.join(temp, 'assets', 'plugin-client.js'))
+
+const FONT_EXPECT = {
+  'tab-unselected': { fontSize: '13px', fontWeight: '500' },
+  'tab-selected': { fontSize: '13px', fontWeight: '600' },
+  input: { fontSize: '13px' },
+  textarea: { fontSize: '13px' },
+}
 
 const TARGETS = [
   { name: 'btn-primary', selector: '.fsr-btn-primary', tag: 'button', className: 'fsr-btn fsr-btn-primary', text: '保存' },
@@ -81,7 +111,13 @@ const TARGETS = [
 
 const { chromium } = loadPlaywright()
 const executablePath = findChromium()
-const browser = await chromium.launch({ headless: true, ...(executablePath ? { executablePath } : {}) })
+let browser
+try {
+  browser = await chromium.launch({ headless: true, ...(executablePath ? { executablePath } : {}) })
+} catch (error) {
+  console.error(`FAIL: could not launch chromium via playwright: ${error.message}`)
+  process.exit(1)
+}
 const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 })
 const logs = []
 page.on('console', (msg) => {
@@ -172,22 +208,44 @@ for (const theme of ['light', 'dark']) {
     const { root: docRoot } = await cdp.send('DOM.getDocument', { depth: 1 })
     const { nodeId } = await cdp.send('DOM.querySelector', { nodeId: docRoot.nodeId, selector: target.selector })
     let winner = '(none)'
+    let winnerValue = ''
     if (nodeId) {
       try {
         const matched = await cdp.send('CSS.getMatchedStylesForNode', { nodeId })
         const withColor = []
         for (const entry of matched.matchedCSSRules ?? []) {
-          const hasColor = (entry.rule.style.cssProperties ?? []).some((prop) => prop.name === 'color' && !prop.disabled)
-          if (hasColor) withColor.push(entry.rule.selectorList.text)
+          const prop = (entry.rule.style.cssProperties ?? []).find((item) => item.name === 'color' && !item.disabled)
+          if (prop !== undefined) withColor.push({ selector: entry.rule.selectorList.text, value: prop.value ?? prop.text ?? '' })
         }
-        if (withColor.length > 0) winner = withColor[withColor.length - 1]
+        if (withColor.length > 0) {
+          const last = withColor[withColor.length - 1]
+          winner = last.selector
+          winnerValue = last.value
+        }
       } catch { /* best-effort winner */ }
     }
-    const ok = result.ratio >= 4.5
+    const problems = []
+    if (result.ratio < 4.5) problems.push(`contrast ${result.ratio.toFixed(2)} < 4.5`)
+    if (winner === '(none)' || /\.fsr-page\b[^{}]*\b(?:button|input|select|textarea)\b/.test(winner)) {
+      problems.push(`winning colour rule is an element reset: ${winner}`)
+    } else if (/^inherit$/i.test(String(winnerValue).trim())) {
+      problems.push(`winning colour rule inherits: ${winner}`)
+    }
+    const fontExpect = FONT_EXPECT[target.name]
+    if (fontExpect !== undefined) {
+      if (fontExpect.fontSize !== undefined && result.fontSize !== fontExpect.fontSize) {
+        problems.push(`font-size ${result.fontSize} != ${fontExpect.fontSize}`)
+      }
+      if (fontExpect.fontWeight !== undefined && result.fontWeight !== fontExpect.fontWeight) {
+        problems.push(`font-weight ${result.fontWeight} != ${fontExpect.fontWeight}`)
+      }
+    }
+    const ok = problems.length === 0
     if (!ok) failures += 1
     console.log(
       `${ok ? 'PASS' : 'FAIL'} ${target.name.padEnd(15)} ratio=${result.ratio.toFixed(2)} ` +
-      `color=${result.fg} bg=${result.bg} font=${result.fontSize}/${result.fontWeight} winner=${winner}`,
+      `color=${result.fg} bg=${result.bg} font=${result.fontSize}/${result.fontWeight} winner=${winner}` +
+      (ok ? '' : ` [${problems.join('; ')}]`),
     )
   }
 }
