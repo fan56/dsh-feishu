@@ -116,12 +116,13 @@ function makeReact() {
       effects.set(entry.path, { deps, cleanup: typeof cleanup === 'function' ? cleanup : undefined })
     }
   }
-  function render(root, props) {
+  function render(root, props, onTree) {
     const element = typeof root === 'function' ? api.createElement(root, props ?? {}) : root
     let tree = null
     for (let pass = 0; pass < 6; pass += 1) {
       dirty = false
       tree = renderNode(element, 'root')
+      if (typeof onTree === 'function') onTree(tree)
       flushEffects()
       if (!dirty) break
     }
@@ -246,7 +247,9 @@ function fakeCtx(options = {}) {
       credentials: {
         describe: async (refs) => {
           recorded.credentials.push(['describe', ...refs])
-          return { ok: true, value: Object.fromEntries(refs.map((ref) => [ref, { configured: true, writable: true }])) }
+          if (options.credentialsUnavailable === true) throw new Error('credential service unavailable')
+          const writable = options.credentialsReadOnly === true ? false : true
+          return { ok: true, value: Object.fromEntries(refs.map((ref) => [ref, { configured: true, writable }])) }
         },
         set: async (ref, value) => { recorded.credentials.push(['set', ref, value]); return { ok: true } },
         unset: async (ref) => { recorded.credentials.push(['unset', ref]); return { ok: true } },
@@ -324,29 +327,51 @@ async function mount(options = {}) {
     describe: actions.describe, setKey: actions.setKey, clearKey: actions.clearKey,
     formSource: ctx.formSource, standalone: options.standalone !== false,
   })
-  const first = render(Page, props())
+  const renderDoc = () => render(Page, props(), (rendered) => {
+    if (options.document !== undefined && typeof options.document.sync === 'function') options.document.sync(rendered)
+  })
+  const first = renderDoc()
   await settle()
-  const tree = render(Page, props())
-  return { sandbox, ctx, Page, render, props, first, tree, actions }
+  const tree = renderDoc()
+  return { sandbox, ctx, Page, render, props, renderDoc, first, tree, actions }
 }
 
 function fakeDocument() {
   const focused = []
+  const keys = new Map()
   let active = null
+  let misses = 0
   const makeEl = (key) => ({
-    disabled: false,
+    disabled: keys.get(key) === true,
     closest: () => null,
     focus: (opts) => { active = key; focused.push([key, opts]) },
   })
+  function walk(node, hidden) {
+    if (node === null || node === undefined) return
+    if (Array.isArray(node)) { for (const child of node) walk(child, hidden); return }
+    if (typeof node !== 'object') return
+    const nextHidden = hidden || node.props?.hidden === true
+    if (!nextHidden && typeof node.props?.['data-fsr-focus'] === 'string') {
+      keys.set(node.props['data-fsr-focus'], node.props.disabled === true)
+    }
+    walk(node.children, nextHidden)
+  }
   return {
     createElement: () => ({ dataset: {}, textContent: '', remove() {} }),
     head: { append() {} },
+    sync(tree) {
+      keys.clear()
+      walk(tree, false)
+    },
     querySelector: (selector) => {
       const match = /\[data-fsr-focus="([^"]+)"\]/.exec(selector)
-      return match ? makeEl(match[1]) : null
+      if (!match) return null
+      if (!keys.has(match[1])) { misses += 1; return null }
+      return makeEl(match[1])
     },
     get activeElement() { return active },
     focused,
+    get misses() { return misses },
   }
 }
 
@@ -459,11 +484,17 @@ test('redesign: stylesheet hygiene keeps prototype mechanisms out and container/
   assert.match(source, /\.fsr-page-standalone\{[^}]*overflow-y:auto/)
   assert.ok(source.includes('.fsr-page-standalone>*{flex-shrink:0}'))
   const css = /const CSS = `([\s\S]*?)`/.exec(source)[1]
-  const scrollPad = 'calc(var(--dsh-frame-top-clearance, 0px) + var(--fsr-topbar-h) + 8px)'
-  assert.ok(css.includes(`scroll-padding-top:${scrollPad}`), 'scroll padding accounts for darwin clearance + topbar height')
-  assert.ok(css.includes(`scroll-margin-top:${scrollPad}`), 'scroll margin accounts for darwin clearance + topbar height')
-  assert.ok(css.includes('--fsr-topbar-h:60px'), 'single-line topbar tier')
-  assert.ok(css.includes('--fsr-topbar-h:86px'), 'two-line narrow topbar tier')
+  const scrollPad = 'calc(var(--fsr-top-clearance) + var(--fsr-topbar-h) + 8px)'
+  assert.ok(css.includes(`scroll-padding-top:${scrollPad}`), 'scroll padding accounts for clearance + measured topbar height')
+  assert.ok(css.includes(`scroll-margin-top:${scrollPad}`), 'scroll margin accounts for clearance + measured topbar height')
+  assert.ok(css.includes("html[data-platform='darwin'] .fsr-page{--fsr-top-clearance:var(--dsh-frame-top-clearance,0px)}"), 'clearance is darwin-gated once')
+  assert.ok(css.includes('.fsr-page-standalone .fsr-topbar{padding-top:var(--fsr-top-clearance)}'), 'topbar padding shares the same clearance')
+  assert.ok(css.includes('--fsr-topbar-h:60px'), 'single-line topbar fallback')
+  assert.ok(css.includes('--fsr-topbar-h:86px'), 'two-line narrow topbar fallback')
+  assert.ok(source.includes('new ResizeObserver'), 'topbar height is measured with ResizeObserver')
+  assert.ok(source.includes("root.style.setProperty('--fsr-topbar-h'"), 'measured height is written to the root token')
+  assert.equal(css.includes('border-radius:var(--fsr-r-sm)}\n'), false)
+  assert.ok(source.includes('.fsr-page :focus-visible{outline:2px solid var(--fsr-focus);outline-offset:2px}'), 'focus ring does not override input radius')
 })
 
 test('redesign: component rules hold no bare colour literals outside token blocks and host fallbacks', () => {
@@ -590,11 +621,12 @@ test('redesign: status tab splits metrics/cards and holds exactly one refresh co
 
 test('redesign: confirming a destructive action restores focus to the confirm button', async () => {
   const document = fakeDocument()
-  const { tree, render, Page, props } = await mount({ document })
+  const { tree, renderDoc } = await mount({ document })
+  assert.equal(document.querySelector('[data-fsr-focus="not-in-tree"]'), null, 'unknown candidates are not focusable')
   const unbind = collect(tree, (node) => node.type === 'button' && node.props['data-fsr-focus'] === 'unbind')[0]
   assert.ok(unbind)
   unbind.props.onClick()
-  render(Page, props())
+  renderDoc()
   await settle()
   assert.equal(document.activeElement, 'unbind-confirm')
   assert.ok(document.focused.some(([key, opts]) => key === 'unbind-confirm' && opts && opts.preventScroll === true))
@@ -628,4 +660,103 @@ test('redesign: invalid input sets aria-invalid, write failures roll back withou
   current = render(Page, props())
   assert.equal(refInput().props['aria-invalid'], 'true')
   assert.ok(textOf(current).includes('引用名只能由字母、数字、下划线组成'))
+})
+
+test('redesign: a stale concurrent write failure never overwrites newer input', async () => {
+  const { tree, render, Page, props, ctx } = await mount()
+  let current = tree
+  const input = () => collect(current, (node) => node.type === 'input' && node.props?.id === 'fsr-f-statusIntervalMs')[0]
+  const pending = []
+  ctx.formSource.mutate = (ops, revision) => new Promise((resolve, reject) => {
+    pending.push({ ops, revision, resolve, reject })
+  })
+  input().props.onChange({ currentTarget: { value: '6000' } })
+  current = render(Page, props())
+  assert.equal(pending.length, 1)
+  input().props.onChange({ currentTarget: { value: '7000' } })
+  current = render(Page, props())
+  assert.equal(pending.length, 2)
+  pending[0].reject(new Error('old write failed'))
+  await settle()
+  current = render(Page, props())
+  assert.equal(input().props.value, '7000', 'newer draft survives the stale failure')
+  assert.equal(textOf(current).includes('old write failed'), false, 'stale failure is not surfaced')
+  pending[1].resolve(true)
+  await settle()
+  current = render(Page, props())
+  assert.equal(input().props.value, '7000')
+  assert.ok(textOf(current).includes('已保存'))
+})
+
+test('redesign: an unavailable credential service renders no inputs and one shared notice', async () => {
+  const { tree, ctx } = await mount({ credentialsUnavailable: true })
+  const panel = collect(tree, (node) => node.props?.id === 'fsr-panel-credentials')[0]
+  assert.equal(collect(panel, (node) => node.type === 'input').length, 0)
+  const message = translatorOf(ctx)('credUnavailable')
+  const text = textOf(panel)
+  assert.equal(text.split(message).length - 1, 1, 'one notice covers both credential fields')
+})
+
+test('redesign: a read-only credential service disables both fields and shows one shared notice', async () => {
+  const { tree, ctx } = await mount({ credentialsReadOnly: true })
+  const panel = collect(tree, (node) => node.props?.id === 'fsr-panel-credentials')[0]
+  const inputs = collect(panel, (node) => node.type === 'input')
+  assert.equal(inputs.length, 2)
+  assert.ok(inputs.every((node) => node.props.disabled === true))
+  const message = translatorOf(ctx)('credReadOnly')
+  assert.equal(textOf(panel).split(message).length - 1, 1)
+})
+
+test('redesign: destructive confirm calls rpc, cancel does not, and busy confirm keeps focus', async () => {
+  const document = fakeDocument()
+  const { tree, renderDoc, ctx } = await mount({ document })
+  let current = tree
+  const button = (key) => collect(current, (node) => node.type === 'button' && node.props['data-fsr-focus'] === key)[0]
+  button('unbind').props.onClick()
+  current = renderDoc()
+  button('unbind-cancel').props.onClick()
+  current = renderDoc()
+  assert.equal(collect(current, (node) => node.type === 'button' && node.props['data-fsr-focus'] === 'unbind-cancel').length, 0)
+  assert.equal(ctx.recorded.rpc.filter(([, method]) => method === 'feishu/unbind').length, 0, 'cancel never calls rpc')
+  let unbindCalls = 0
+  let resolveUnbind
+  const original = ctx.connection.rpc.call
+  ctx.connection.rpc.call = (api, method, payload) => {
+    if (method === 'feishu/unbind') {
+      unbindCalls += 1
+      return new Promise((resolve) => { resolveUnbind = () => resolve({ ok: true, value: { ok: true } }) })
+    }
+    return original(api, method, payload)
+  }
+  button('unbind').props.onClick()
+  current = renderDoc()
+  button('unbind-confirm').props.onClick()
+  current = renderDoc()
+  const busyConfirm = button('unbind-confirm')
+  assert.ok(busyConfirm, 'confirm button stays mounted while busy')
+  assert.notEqual(busyConfirm.props.disabled, true, 'busy confirm does not use native disabled')
+  assert.equal(busyConfirm.props['aria-disabled'], 'true')
+  assert.equal(document.activeElement, 'unbind-confirm', 'focus remains on the busy confirm button')
+  resolveUnbind()
+  await settle()
+  current = renderDoc()
+  assert.equal(unbindCalls, 1, 'confirm calls rpc once')
+  assert.equal(document.activeElement, 'unbind', 'focus returns to the action after completion')
+})
+
+test('redesign: degraded and malformed status renders unknown values without placeholder cards or crashing', async () => {
+  const empty = await mount({ status: {} })
+  const tEmpty = translatorOf(empty.ctx)
+  const emptyPanel = collect(empty.tree, (node) => node.props?.id === 'fsr-panel-status')[0]
+  assert.equal(collect(emptyPanel, (node) => node.type === 'section' && String(node.props?.className ?? '').includes('fsr-card') && textOf(node).includes(tEmpty('sectionConnection'))).length, 0, 'no placeholder connection card')
+  assert.ok(textOf(emptyPanel).includes(tEmpty('emptyStatusTitle')))
+  const failed = await mount({ statusFails: true })
+  const tFailed = translatorOf(failed.ctx)
+  const failedPanel = collect(failed.tree, (node) => node.props?.id === 'fsr-panel-status')[0]
+  assert.equal(collect(failedPanel, (node) => node.type === 'section' && String(node.props?.className ?? '').includes('fsr-card') && textOf(node).includes(tFailed('sectionConnection'))).length, 0)
+  assert.ok(textOf(failedPanel).includes(tFailed('loadFailed')))
+  const malformed = await mount({ status: [1, 2] })
+  const malText = textOf(malformed.tree)
+  assert.equal(malText.includes(translatorOf(malformed.ctx)('sectionUnavailable')), false, 'normalizeStatus null must not blank the page')
+  assert.ok(malText.includes('未知'))
 })
