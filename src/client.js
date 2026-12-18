@@ -493,7 +493,7 @@ void (function feishuPanel() {
   --fsr-pad-x:24px;
   display:flex;
   flex-direction:column;
-  gap:16px;
+  gap:0;
   background:var(--fsr-bg);
   color:var(--fsr-ink);
   font-size:var(--fsr-fs-md);
@@ -548,6 +548,7 @@ html[data-platform='darwin'] .fsr-page-standalone .fsr-topbar{padding-top:var(--
 .fsr-body{container-type:inline-size;container-name:fsr-panel;flex:1 0 auto;width:100%;max-width:var(--fsr-content-max);margin:0 auto;padding:20px var(--fsr-pad-x) 40px}
 .fsr-page[data-fsr-host="row"] .fsr-body{max-width:960px;padding:0}
 .fsr-tab-panel{animation:fsr-panel-in var(--fsr-motion) var(--fsr-ease)}
+.fsr-tab-content{display:flex;flex-direction:column;gap:16px}
 @keyframes fsr-panel-in{from{opacity:.72;transform:translateY(2px)}to{opacity:1;transform:none}}
 /* ── buttons ────────────────────────────────────────────────────────── */
 .fsr-btn{appearance:none;display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:32px;padding:5px 12px;border:1px solid var(--fsr-line-strong);border-radius:var(--fsr-r-md);background:var(--fsr-surface);color:var(--fsr-ink);font-size:var(--fsr-fs-sm);font-weight:550;line-height:1.45;cursor:pointer;white-space:nowrap;transition:background-color var(--fsr-motion) var(--fsr-ease),border-color var(--fsr-motion) var(--fsr-ease),color var(--fsr-motion) var(--fsr-ease)}
@@ -585,7 +586,7 @@ html[data-platform='darwin'] .fsr-page-standalone .fsr-topbar{padding-top:var(--
 .fsr-notice-warn{background:var(--fsr-warn-bg);border-color:transparent;color:var(--fsr-warn)}
 .fsr-notice-danger{background:var(--fsr-err-bg);border-color:transparent;color:var(--fsr-err)}
 /* ── cards ──────────────────────────────────────────────────────────── */
-.fsr-card{background:var(--fsr-surface);border:1px solid var(--fsr-line);border-radius:var(--fsr-r-lg);padding:16px;min-width:0;display:flex;flex-direction:column;gap:8px}
+.fsr-card{background:var(--fsr-surface);border:1px solid var(--fsr-line);border-radius:var(--fsr-r-lg);padding:16px;min-width:0}
 .fsr-card-dashed{border-style:dashed;border-color:var(--fsr-line-strong)}
 .fsr-card-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px 12px;margin-bottom:12px}
 .fsr-card-title{font-size:var(--fsr-fs-lg);font-weight:650;line-height:1.4;letter-spacing:.02em}
@@ -676,28 +677,13 @@ body[data-ds-dark-theme] .fsr-select{background-image:url("data:image/svg+xml,%3
 .fsr-cred-state{font-weight:550;font-size:var(--fsr-fs-xs);margin-left:4px}
 .fsr-cred-state.is-on{color:var(--fsr-ok)}
 .fsr-cred-state.is-off{color:var(--fsr-ink-3)}
-/* ── legacy classes kept until the structural rewrite lands ─────────── */
-.fsr-header{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap}
-.fsr-h1{margin:0;font-size:var(--fsr-fs-xl);font-weight:650;line-height:1.3}
-.fsr-version{display:flex;flex-direction:column;align-items:flex-end;gap:4px}
-.fsr-version-line{display:flex;gap:10px;align-items:center;flex-wrap:wrap;justify-content:flex-end}
-.fsr-title{margin:0;font-size:var(--fsr-fs-lg);font-weight:650;line-height:1.4;letter-spacing:.02em}
-.fsr-group-title{margin:8px 0 2px;font-size:var(--fsr-fs-xs);font-weight:600;color:var(--fsr-ink-3)}
-.fsr-grid{display:grid;grid-template-columns:max-content 1fr;gap:4px 14px;align-items:baseline}
-.fsr-dt{color:var(--fsr-ink-3)}
-.fsr-dd{margin:0;word-break:break-all}
-.fsr-list{margin:2px 0 0;padding-left:16px;list-style:disc}
+/* ── field rows and locked colour rules ─────────────────────────────── */
+.fsr-row{display:grid;grid-template-columns:minmax(0,1fr) minmax(180px,250px) minmax(130px,170px);gap:4px 16px;padding:12px 0;border-top:1px solid var(--fsr-line);align-items:start}
+.fsr-row:first-child{border-top:0;padding-top:4px}
+.fsr-row:last-child{padding-bottom:2px}
+.fsr-field{display:flex;flex-direction:column;gap:6px;min-width:0}
 .fsr-ok{color:color-mix(in srgb,var(--dsw-alias-state-success-primary,#0a7d33) 60%,var(--dsw-alias-label-primary,#0a7d33))}
-.fsr-no{color:var(--fsr-ink-3)}
 .fsr-err{color:color-mix(in srgb,var(--dsw-alias-state-error-primary,#c5303c) 70%,var(--dsw-alias-label-primary,#c5303c));white-space:pre-wrap}
-.fsr-warn{color:var(--fsr-ink-3);font-size:var(--fsr-fs-xs)}
-.fsr-status{margin:0;color:var(--fsr-ink-3)}
-.fsr-row{display:flex;flex-direction:column;gap:4px;padding:6px 0;border-top:1px solid var(--fsr-line)}
-.fsr-row:first-of-type{border-top:none}
-.fsr-label{font-weight:600}
-.fsr-field{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
-.fsr-field .fsr-input,.fsr-field .fsr-select,.fsr-field .fsr-textarea{flex:1 1 180px;width:auto;min-width:0}
-.fsr-actions{display:flex;gap:10px;flex-wrap:wrap}
 /* ── container queries (panel width, not viewport) ──────────────────── */
 @container fsr-panel (max-width:900px){
   .fsr-status-grid{grid-template-columns:1fr}
@@ -838,46 +824,141 @@ body[data-ds-dark-theme] .fsr-select{background-image:url("data:image/svg+xml,%3
       const h = React.createElement
       const { useState, useEffect, useRef, useCallback, useMemo } = React
 
+      /** Tab order: decides DOM order and keyboard wrap-around. */
+      const TAB_IDS = ['status', 'volatile', 'identity', 'credentials']
+
+      /** The twelve volatile rows; order is part of the UI contract. */
+      const VOLATILE_ROWS = [
+        { key: 'navbarEntry', kind: 'select', options: ['auto', 'show', 'hide'] },
+        { key: 'statusIntervalMs', kind: 'number', min: 5000, max: 600000, step: 1 },
+        { key: 'bodySegmentChars', kind: 'number', min: 500, max: 30000, step: 1 },
+        { key: 'resumeListStyle', kind: 'select', options: ['auto', 'table', 'list'] },
+        { key: 'btwContextMessages', kind: 'number', min: 0, max: 50, step: 1 },
+        { key: 'backgroundPush', kind: 'select', options: ['off', 'cron', 'all'] },
+        { key: 'roundButtons', kind: 'switch' },
+        { key: 'toolDetail', kind: 'select', options: ['off', 'brief', 'full'] },
+        { key: 'askRace', kind: 'switch' },
+        { key: 'askRouterTakeover', kind: 'switch' },
+        { key: 'foreignAskAnswer', kind: 'switch' },
+        { key: 'askTimeoutMs', kind: 'number', min: 0, max: 3600000, step: 1 },
+      ]
+
+      /** The six identity rows; written through feishu/config/write. */
+      const IDENTITY_ROWS = [
+        { key: 'mode', kind: 'switch' },
+        { key: 'domain', kind: 'select', options: ['feishu', 'lark'] },
+        { key: 'stateScope', kind: 'select', options: ['shared', 'isolated'] },
+        { key: 'operators', kind: 'textarea' },
+        { key: 'appIdRef', kind: 'text' },
+        { key: 'appSecretRef', kind: 'text' },
+      ]
+
+      /** Normalize the status payload so missing blocks never throw. */
+      function normalizeStatus(raw) {
+        if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return null
+        const connection = raw.connection !== null && typeof raw.connection === 'object' ? raw.connection : null
+        let operators = null
+        if (raw.operators !== null && typeof raw.operators === 'object') {
+          const arr = (value) => (Array.isArray(value) ? value : [])
+          const normalized = {
+            config: arr(raw.operators.config),
+            paired: arr(raw.operators.paired),
+            env: arr(raw.operators.env),
+            effective: arr(raw.operators.effective),
+          }
+          if (Array.isArray(raw.operators.config) || Array.isArray(raw.operators.paired) ||
+              Array.isArray(raw.operators.env) || Array.isArray(raw.operators.effective)) {
+            operators = normalized
+          }
+        }
+        const credentials = raw.credentials !== null && typeof raw.credentials === 'object' ? raw.credentials : null
+        return { ...raw, connection, operators, credentials }
+      }
+
+      /** One of: norpc | loading | failed | empty | stale | ready. */
+      function statusModeOf(rpc, status, phase) {
+        if (rpc === undefined) return 'norpc'
+        if (status === null && phase === 'failed') return 'failed'
+        if (status === null) return 'loading'
+        if (typeof status !== 'object' || Object.keys(status).length === 0) return 'empty'
+        if (phase === 'failed') return 'stale'
+        return 'ready'
+      }
+
+      /** Connection state → i18n suffix and tone class. */
+      function connKeyOf(state) {
+        return state === 'idle' || state === 'connecting' || state === 'connected' ||
+          state === 'reconnecting' || state === 'failed' ? state : 'unknown'
+      }
+      function connToneOf(state) {
+        if (state === 'connected') return 'fsr-state-ok'
+        if (state === 'reconnecting' || state === 'connecting') return 'fsr-state-warn'
+        if (state === 'failed') return 'fsr-state-danger'
+        return 'fsr-state-muted'
+      }
+
       /** A native button — no Harness Client package is required. */
-      const Btn = ({ children, onClick, disabled, variant, ...rest }) =>
-        h('button', {
-          className: `fsr-btn${variant === 'primary' ? ' fsr-btn-primary' : ''}`,
-          onClick,
-          disabled: disabled === true,
+      function Btn({ children, onClick, disabled, variant, small, softDisabled, ...rest }) {
+        const variantClass = variant === 'primary'
+          ? ' fsr-btn-primary'
+          : variant === 'quiet' ? ' fsr-btn-quiet' : ''
+        return h('button', {
           type: 'button',
           ...rest,
+          className: `fsr-btn${variantClass}${small === true ? ' fsr-btn-sm' : ''}`,
+          onClick: softDisabled === true ? () => {} : onClick,
+          disabled: disabled === true,
+          'aria-disabled': softDisabled === true ? 'true' : undefined,
         }, children)
+      }
 
       /** Visible write feedback: saving / saved / failed / conflict. */
       function Feedback({ t, phase, failure }) {
         if (phase === 'idle' || phase === '') return null
-        if (phase === 'saving') return h('span', { className: 'fsr-hint', role: 'status' }, t('saving'))
-        if (phase === 'saved') return h('span', { className: 'fsr-ok', role: 'status' }, t('saved'))
-        if (phase === 'conflict') return h('span', { className: 'fsr-err', role: 'status' }, t('configStatusConflict'))
-        return h('span', { className: 'fsr-err', role: 'status' },
+        if (phase === 'saving') return h('span', { className: 'fsr-fb-saving', role: 'status' }, t('saving'))
+        if (phase === 'saved') return h('span', { className: 'fsr-fb-ok', role: 'status' }, t('saved'))
+        if (phase === 'conflict') return h('span', { className: 'fsr-fb-err', role: 'status' }, t('configStatusConflict'))
+        return h('span', { className: 'fsr-fb-err', role: 'status' },
           `${t('saveFailed')}${failure === '' ? '' : `: ${failure}`}`)
       }
 
       /** One `label + explanation + control + feedback` row. */
-      function FieldRow({ t, configKey, badge, children }) {
-        return h('div', { className: 'fsr-row' },
-          h('span', { className: 'fsr-label' }, t(configKey),
-            badge === true ? h('span', { className: 'fsr-badge' }, t('reconnectBadge')) : null),
-          h('span', { className: 'fsr-hint' }, t(`explain_${configKey}`)),
-          children)
+      function FieldRow({ t, configKey, badge, hint, isSwitch, control, feedback }) {
+        const labelId = `fsr-lbl-${configKey}`
+        const descId = `fsr-desc-${configKey}`
+        const fbId = `fsr-fb-${configKey}`
+        return h('div', { className: 'fsr-row', 'data-fsr-field': configKey },
+          h('div', { className: 'fsr-field-info' },
+            h('div', { className: 'fsr-field-label-line' },
+              isSwitch === true
+                ? h('span', { className: 'fsr-field-name', id: labelId }, t(configKey))
+                : h('label', { className: 'fsr-field-name', id: labelId, htmlFor: `fsr-f-${configKey}` }, t(configKey)),
+              badge === true ? h('span', { className: 'fsr-badge fsr-badge-warn' }, t('reconnectBadge')) : null),
+            h('p', { className: 'fsr-field-desc', id: descId }, t(`explain_${configKey}`)),
+            hint === undefined || hint === null
+              ? null
+              : h('p', { className: 'fsr-field-extra-hint', id: `fsr-hint-${configKey}` }, hint)),
+          h('div', { className: 'fsr-field' }, control),
+          h('div', { className: 'fsr-feedback', id: fbId, role: 'status', 'aria-live': 'polite' }, feedback))
       }
 
       /** An on/off switch: a real `role="switch"` button with visible 开/关 text. */
-      function Switch({ t, checked, disabled, onToggle }) {
+      function Switch({ t, checked, disabled, onToggle, id, labelledBy, describedBy }) {
         const on = checked === true
         return h('button', {
           type: 'button',
           role: 'switch',
           'aria-checked': on,
-          className: `fsr-switch${on ? ' fsr-switch-on' : ''}`,
-          disabled: disabled === true,
+          id,
+          'aria-labelledby': labelledBy,
+          'aria-describedby': describedBy,
+          className: `fsr-switch${on ? ' fsr-switch-on is-on' : ''}`,
+          'aria-disabled': disabled === true ? 'true' : undefined,
           onClick: () => { if (disabled !== true) onToggle(!on) },
-        }, on ? t('on') : t('off'))
+        },
+        h('span', { className: 'fsr-switch-track', 'aria-hidden': true },
+          h('span', { className: 'fsr-switch-thumb' })),
+        h('span', { className: 'fsr-switch-text' }, on ? t('on') : t('off')))
       }
 
       /**
@@ -888,12 +969,14 @@ body[data-ds-dark-theme] .fsr-select{background-image:url("data:image/svg+xml,%3
       function VolatileRow({ t, source, snapshot, configKey, kind, options, min, max, step }) {
         const [phase, setPhase] = useState('idle')
         const [failure, setFailure] = useState('')
+        const [invalid, setInvalid] = useState(false)
         const value = snapshot === undefined || snapshot.value === undefined ? undefined : snapshot.value[configKey]
         const [draft, setDraft] = useState(() => (value === undefined ? '' : String(value)))
         useEffect(() => { setDraft(value === undefined ? '' : String(value)) }, [value])
         const write = useCallback(async (next) => {
           setPhase('saving')
           setFailure('')
+          setInvalid(false)
           try {
             const ops = [{ op: 'set', path: [configKey], value: next }]
             let ok = await source.mutate(ops, snapshot === undefined ? undefined : snapshot.revision)
@@ -909,8 +992,11 @@ body[data-ds-dark-theme] .fsr-select{background-image:url("data:image/svg+xml,%3
           } catch (error) {
             setPhase('failed')
             setFailure(messageOf(error))
+            setInvalid(false)
+            setDraft(value === undefined ? '' : String(value))
           }
-        }, [source, configKey, snapshot])
+        }, [source, configKey, snapshot, value])
+        const describedBy = `fsr-desc-${configKey} fsr-fb-${configKey}`
         let control
         if (kind === 'switch') {
           const on = value === true || value === 'on'
@@ -918,42 +1004,58 @@ body[data-ds-dark-theme] .fsr-select{background-image:url("data:image/svg+xml,%3
             t,
             checked: on,
             disabled: phase === 'saving',
+            id: `fsr-f-${configKey}`,
+            labelledBy: `fsr-lbl-${configKey}`,
+            describedBy,
             onToggle: (next) => void write(typeof value === 'string' ? (next ? 'on' : 'off') : next),
           })
         } else if (kind === 'select') {
           control = h('select', {
             className: 'fsr-select',
+            id: `fsr-f-${configKey}`,
             value: String(value ?? options[0]),
+            'aria-describedby': describedBy,
             onChange: (event) => void write(event.currentTarget.value),
           }, options.map((choice) => h('option', { key: choice, value: choice }, t(`opt_${choice}`))))
         } else {
           control = h('input', {
-            className: 'fsr-input',
+            className: 'fsr-input fsr-num',
             type: 'number',
+            id: `fsr-f-${configKey}`,
             min,
             max,
             step: step ?? 1,
             value: draft,
+            'aria-invalid': invalid === true ? 'true' : undefined,
+            'aria-describedby': describedBy,
             onChange: (event) => {
               const raw = event.currentTarget.value
               setDraft(raw)
               const parsed = Number(raw)
               if (raw.trim() === '' || !Number.isSafeInteger(parsed)) {
+                setInvalid(true)
                 setPhase('failed')
                 setFailure(t('invalidNumber'))
                 return
               }
-              if (typeof min === 'number' && parsed < min || typeof max === 'number' && parsed > max) {
+              if ((typeof min === 'number' && parsed < min) || (typeof max === 'number' && parsed > max)) {
+                setInvalid(true)
                 setPhase('failed')
                 setFailure(formatOf(t('invalidRange'), { min, max }))
                 return
               }
+              setInvalid(false)
               void write(parsed)
             },
           })
         }
-        return h(FieldRow, { t, configKey },
-          h('div', { className: 'fsr-field' }, control, h(Feedback, { t, phase, failure })))
+        return h(FieldRow, {
+          t,
+          configKey,
+          isSwitch: kind === 'switch',
+          control,
+          feedback: h(Feedback, { t, phase, failure }),
+        })
       }
 
       /**
@@ -963,17 +1065,15 @@ body[data-ds-dark-theme] .fsr-select{background-image:url("data:image/svg+xml,%3
       function IdentityRow({ t, rpc, snapshot, status, onWritten, configKey, kind, options }) {
         const [phase, setPhase] = useState('idle')
         const [failure, setFailure] = useState('')
+        const [invalid, setInvalid] = useState(false)
         const value = configValueOf(snapshot, status, configKey)
-        const [draft, setDraft] = useState(() => {
-          if (Array.isArray(value)) return value.join('\n')
-          return value === undefined ? '' : String(value)
-        })
-        useEffect(() => {
-          setDraft(Array.isArray(value) ? value.join('\n') : value === undefined ? '' : String(value))
-        }, [value])
+        const valueText = Array.isArray(value) ? value.join('\n') : value === undefined ? '' : String(value)
+        const [draft, setDraft] = useState(() => valueText)
+        useEffect(() => { setDraft(valueText) }, [valueText])
         const write = useCallback(async (next) => {
           setPhase('saving')
           setFailure('')
+          setInvalid(false)
           try {
             await rpc('config/write', { key: configKey, value: next })
             setPhase('saved')
@@ -981,139 +1081,145 @@ body[data-ds-dark-theme] .fsr-select{background-image:url("data:image/svg+xml,%3
           } catch (error) {
             setPhase('failed')
             setFailure(messageOf(error))
+            setInvalid(false)
+            if (kind === 'textarea' || kind === 'text') setDraft(valueText)
           }
-        }, [rpc, configKey])
+        }, [rpc, configKey, onWritten, kind, valueText])
+        const describedBy = `fsr-desc-${configKey} fsr-fb-${configKey}`
         let control
         if (kind === 'switch') {
           control = h(Switch, {
             t,
             checked: value !== 'off',
             disabled: phase === 'saving',
+            id: `fsr-f-${configKey}`,
+            labelledBy: `fsr-lbl-${configKey}`,
+            describedBy,
             onToggle: (next) => void write(next ? 'on' : 'off'),
           })
         } else if (kind === 'select') {
           control = h('select', {
             className: 'fsr-select',
+            id: `fsr-f-${configKey}`,
             value: String(value ?? options[0]),
+            'aria-describedby': describedBy,
             onChange: (event) => void write(event.currentTarget.value),
           }, options.map((choice) => h('option', { key: choice, value: choice }, t(`opt_${choice}`))))
         } else if (kind === 'textarea') {
-          control = h('div', { className: 'fsr-field' },
+          control = h('div', { className: 'fsr-field-row' },
             h('textarea', {
               className: 'fsr-textarea',
+              id: `fsr-f-${configKey}`,
+              rows: 3,
               value: draft,
+              'aria-describedby': describedBy,
               onChange: (event) => setDraft(event.currentTarget.value),
             }),
             h(Btn, {
               variant: 'primary',
-              disabled: phase === 'saving',
-              onClick: () => void write(draft.split('\n').map((line) => line.trim()).filter((line) => line !== '')),
+              'data-fsr-focus': `save:${configKey}`,
+              softDisabled: phase === 'saving',
+              onClick: () => { if (phase !== 'saving') void write(draft.split('\n').map((line) => line.trim()).filter((line) => line !== '')) },
             }, t('operatorsSave')))
         } else {
-          control = h('div', { className: 'fsr-field' },
+          control = h('div', { className: 'fsr-field-row' },
             h('input', {
-              className: 'fsr-input',
+              className: 'fsr-input fsr-code',
               type: 'text',
+              id: `fsr-f-${configKey}`,
+              autoComplete: 'off',
+              spellCheck: false,
               value: draft,
-              onChange: (event) => setDraft(event.currentTarget.value),
+              'aria-invalid': invalid === true ? 'true' : undefined,
+              'aria-describedby': describedBy,
+              onChange: (event) => { setDraft(event.currentTarget.value); if (phase !== 'saving') { setInvalid(false) } },
             }),
             h(Btn, {
               variant: 'primary',
-              disabled: phase === 'saving',
+              'data-fsr-focus': `save:${configKey}`,
+              softDisabled: phase === 'saving',
               onClick: () => {
+                if (phase === 'saving') return
                 const next = draft.trim()
                 if (!REF_NAME_PATTERN.test(next)) {
+                  setInvalid(true)
                   setPhase('failed')
                   setFailure(t('refInvalid'))
                   return
                 }
+                setInvalid(false)
                 void write(next)
               },
             }, t('save')))
         }
         const hint = kind === 'textarea' ? t('operatorsHint') : kind === 'text' ? t('refHint') : null
-        return h(FieldRow, { t, configKey, badge: true },
-          hint === null ? null : h('span', { className: 'fsr-hint' }, hint),
-          h('div', { className: 'fsr-field' }, control, h(Feedback, { t, phase, failure })))
+        return h(FieldRow, {
+          t,
+          configKey,
+          badge: true,
+          hint,
+          isSwitch: kind === 'switch',
+          control,
+          feedback: h(Feedback, { t, phase, failure }),
+        })
       }
 
-      /** The grouped configuration section. */
-      function ConfigSection({ t, source, snapshot, status, rpc, onWritten }) {
-        const volatileRows = [
-          { key: 'navbarEntry', kind: 'select', options: ['auto', 'show', 'hide'] },
-          { key: 'statusIntervalMs', kind: 'number', min: 5000, max: 600000 },
-          { key: 'bodySegmentChars', kind: 'number', min: 500, max: 30000 },
-          { key: 'resumeListStyle', kind: 'select', options: ['auto', 'table', 'list'] },
-          { key: 'btwContextMessages', kind: 'number', min: 0, max: 50 },
-          { key: 'backgroundPush', kind: 'select', options: ['off', 'cron', 'all'] },
-          { key: 'roundButtons', kind: 'switch' },
-          { key: 'toolDetail', kind: 'select', options: ['off', 'brief', 'full'] },
-          { key: 'askRace', kind: 'switch' },
-          { key: 'askRouterTakeover', kind: 'switch' },
-          { key: 'foreignAskAnswer', kind: 'switch' },
-          { key: 'askTimeoutMs', kind: 'number', min: 0, max: 3600000 },
-        ]
-        const identityRows = [
-          { key: 'mode', kind: 'switch' },
-          { key: 'domain', kind: 'select', options: ['feishu', 'lark'] },
-          { key: 'stateScope', kind: 'select', options: ['shared', 'isolated'] },
-          { key: 'operators', kind: 'textarea' },
-          { key: 'appIdRef', kind: 'text' },
-          { key: 'appSecretRef', kind: 'text' },
-        ]
-        const plainConfigured = (key) => {
-          const raw = configValueOf(snapshot, status, key)
-          if (typeof raw === 'string') return raw !== ''
-          return undefined
-        }
-        return h('section', { className: 'fsr-card' },
-          h('h4', { className: 'fsr-title' }, t('sectionConfig')),
-          h('p', { className: 'fsr-group-title' }, t('groupVolatile')),
-          source === undefined
-            ? h('p', { className: 'fsr-status' }, t('configUnavailable'))
-            : volatileRows.map((row) => h(VolatileRow, {
-              key: row.key,
-              t,
-              source,
-              snapshot,
-              configKey: row.key,
-              kind: row.kind,
-              options: row.options,
-              min: row.min,
-              max: row.max,
-            })),
-          h('p', { className: 'fsr-group-title' }, t('groupIdentity')),
-          rpc === undefined
-            ? h('p', { className: 'fsr-status' }, t('identityUnavailable'))
-            : identityRows.map((row) => h(IdentityRow, {
-              key: row.key,
-              t,
-              rpc,
-              snapshot,
-              status,
-              onWritten,
-              configKey: row.key,
-              kind: row.kind,
-              options: row.options,
-            })),
-          h('p', { className: 'fsr-group-title' }, t('groupReadOnly')),
-          h('p', { className: 'fsr-warn' }, t('readonlyWarning')),
-          PLAINTEXT_KEYS.map((key) => h(FieldRow, { key, t, configKey: key },
-            h('input', {
-              className: 'fsr-input',
-              type: 'text',
-              readOnly: true,
-              disabled: true,
-              'aria-readonly': true,
-              value: plainConfigured(key) === true ? t('readonlyValue') : t('readonlyUnset'),
-            }))))
+      /** Used when `t` throws: focus recovery reads the DOM only when present. */
+      function useFocusRequest(rootRef) {
+        const [pending, setPending] = useState(null)
+        const requestFocus = useCallback((candidates) => {
+          if (typeof document === 'undefined') return
+          if (!Array.isArray(candidates) || candidates.length === 0) return
+          setPending({ list: candidates, seq: (typeof Date !== 'undefined' ? Date.now() : 0) + Math.random() })
+        }, [])
+        useEffect(() => {
+          if (pending === null) return
+          if (typeof document === 'undefined') return
+          const root = rootRef !== undefined && rootRef !== null && rootRef.current !== null && rootRef.current !== undefined
+            ? rootRef.current
+            : document
+          for (const key of pending.list) {
+            let target = null
+            try {
+              target = root.querySelector(`[data-fsr-focus="${key}"]`)
+            } catch {
+              target = null
+            }
+            if (target === null || target === undefined) continue
+            if (target.disabled === true) continue
+            if (typeof target.closest === 'function' && target.closest('[hidden]') !== null) continue
+            if (typeof target.focus === 'function') {
+              try {
+                target.focus({ preventScroll: true })
+              } catch {
+                try { target.focus() } catch { /* ignore */ }
+              }
+              return
+            }
+          }
+        }, [pending, rootRef])
+        return requestFocus
       }
 
-      /** One status fetch on mount + manual refresh, never a poll. */
+      /** Tab state: default lands on status; tab is never pushed into the URL. */
+      function useActiveTab(requestFocus) {
+        const [activeTab, setActiveTab] = useState('status')
+        const selectTab = useCallback((id, options) => {
+          setActiveTab(id)
+          if (options !== undefined && options !== null && options.focus === true && typeof requestFocus === 'function') {
+            requestFocus([`tab:${id}`])
+          }
+        }, [requestFocus])
+        return [activeTab, selectTab]
+      }
+
+      /** ONE status fetch on mount + manual refresh, never a poll. */
       function useStatus(rpc) {
         const [status, setStatus] = useState(null)
         const [phase, setPhase] = useState(rpc === undefined ? 'failed' : 'loading')
         const [failure, setFailure] = useState(rpc === undefined ? '' : '')
+        const [busy, setBusy] = useState(false)
+        const [updatedAt, setUpdatedAt] = useState('')
         const seqRef = useRef(0)
         const load = useCallback(async () => {
           if (rpc === undefined) {
@@ -1121,6 +1227,7 @@ body[data-ds-dark-theme] .fsr-select{background-image:url("data:image/svg+xml,%3
             return
           }
           const seq = ++seqRef.current
+          setBusy(true)
           setPhase((prev) => (prev === 'ready' ? 'ready' : 'loading'))
           try {
             const next = await rpc('status')
@@ -1128,23 +1235,32 @@ body[data-ds-dark-theme] .fsr-select{background-image:url("data:image/svg+xml,%3
             setStatus(next === null || typeof next !== 'object' ? {} : next)
             setFailure('')
             setPhase('ready')
+            try {
+              setUpdatedAt(new Date().toLocaleTimeString())
+            } catch {
+              setUpdatedAt('')
+            }
           } catch (error) {
             if (seqRef.current !== seq) return
             setFailure(messageOf(error))
             setPhase('failed')
+          } finally {
+            if (seqRef.current === seq) setBusy(false)
           }
         }, [rpc])
-        useEffect(() => { void load() }, [load])
-        return { status, phase, failure, load }
+        return { status, phase, failure, load, busy, updatedAt }
       }
 
       /**
-       * Page header: title plus a right-aligned version area. ONE automatic
-       * `upgrade/check` on mount (no polling); a failed check renders an inline
-       * error with a retry and never blanks the page.
+       * Version check + upgrade. ONE automatic `upgrade/check` on mount (no
+       * polling); a failed check renders an inline error with a retry and
+       * never blanks the page.
        */
-      function PageHeader({ t, rpc, version }) {
-        const [state, setState] = useState({ phase: 'idle', current: undefined, latest: undefined, updateAvailable: false, failure: '', failureKind: 'check', confirming: false, done: '' })
+      function useUpgrade({ rpc, t, version }) {
+        const [state, setState] = useState({
+          phase: 'idle', current: undefined, latest: undefined, updateAvailable: false,
+          failure: '', failureKind: 'check', done: '',
+        })
         const check = useCallback(async () => {
           if (rpc === undefined) return
           setState((prev) => ({ ...prev, phase: 'checking', failure: '', failureKind: 'check' }))
@@ -1163,190 +1279,488 @@ body[data-ds-dark-theme] .fsr-select{background-image:url("data:image/svg+xml,%3
             setState((prev) => ({ ...prev, phase: 'failed', failureKind: 'check', failure: messageOf(error) }))
           }
         }, [rpc])
-        useEffect(() => { void check() }, [check])
         const run = useCallback(async () => {
           if (rpc === undefined) return
           const target = state.latest
           if (typeof target !== 'string' || target === '') return
-          setState((prev) => ({ ...prev, phase: 'upgrading', failure: '', failureKind: 'upgrade', confirming: false }))
+          setState((prev) => ({ ...prev, phase: 'upgrading', failure: '', failureKind: 'upgrade' }))
           try {
             const result = await rpc('upgrade', { action: 'run', target })
             const done = result !== null && typeof result === 'object' && typeof result.version === 'string'
               ? formatOf(t('upgraded'), { version: result.version })
               : formatOf(t('upgraded'), { version: target })
-            setState((prev) => ({ ...prev, phase: 'upgraded', done, updateAvailable: false, confirming: false }))
+            setState((prev) => ({ ...prev, phase: 'upgraded', done, updateAvailable: false }))
           } catch (error) {
             setState((prev) => ({ ...prev, phase: 'failed', failureKind: 'upgrade', failure: messageOf(error) }))
           }
         }, [rpc, state.latest, t])
         const current = state.current === undefined ? version : state.current
-        const versionLine = h('div', { className: 'fsr-version-line' },
-          h('span', { className: 'fsr-hint' }, `${t('currentVersion')}: ${current === undefined || current === null ? t('connNone') : String(current)}`),
-          h('span', { className: 'fsr-hint' }, `${t('latestVersion')}: ${state.latest === undefined || state.latest === null ? t('connNone') : String(state.latest)}`),
-          state.updateAvailable === true && typeof state.latest === 'string'
-            ? h('button', {
+        return { ...state, current, check, run }
+      }
+
+      /** Runs the mount-time status read and upgrade check exactly once. */
+      function PageMount({ load, check }) {
+        useEffect(() => {
+          void load()
+          void check()
+        }, [load, check])
+        return null
+      }
+
+      /** Atomic atoms. */
+      function Card({ title, note, tools, foot, className, children }) {
+        const body = Array.isArray(children) ? children : [children]
+        return h('section', { className: `fsr-card${className === undefined ? '' : ` ${className}`}` },
+          h('div', { className: 'fsr-card-head' },
+            h('h2', { className: 'fsr-card-title' }, title),
+            tools !== undefined && tools !== null
+              ? h('div', { className: 'fsr-card-tools' }, tools)
+              : note !== undefined && note !== null ? h('span', { className: 'fsr-card-note' }, note) : null),
+          ...body,
+          foot !== undefined && foot !== null ? h('p', { className: 'fsr-card-foot' }, foot) : null)
+      }
+
+      function KvRow({ label, children }) {
+        return h('div', { className: 'fsr-kv-row' },
+          h('dt', null, label),
+          h('dd', null, children))
+      }
+
+      function Notice({ tone, children }) {
+        return h('div', { className: `fsr-notice${tone === undefined ? '' : ` fsr-notice-${tone}`}`, role: 'status' }, children)
+      }
+
+      function Metric({ label, children }) {
+        return h('div', { className: 'fsr-metric' },
+          h('div', { className: 'fsr-metric-label' }, label),
+          h('div', { className: 'fsr-metric-value' }, children))
+      }
+
+      /** Top bar: title block (hidden on the Plugins row path) + tabs. */
+      function TabBar({ t, activeTab, selectTab }) {
+        const onKeyDown = (event) => {
+          const key = event === undefined || event === null ? '' : event.key
+          let next
+          const index = TAB_IDS.indexOf(activeTab)
+          if (key === 'ArrowRight') next = TAB_IDS[(index + 1) % TAB_IDS.length]
+          else if (key === 'ArrowLeft') next = TAB_IDS[(index - 1 + TAB_IDS.length) % TAB_IDS.length]
+          else if (key === 'Home') next = TAB_IDS[0]
+          else if (key === 'End') next = TAB_IDS[TAB_IDS.length - 1]
+          else return
+          if (typeof event.preventDefault === 'function') event.preventDefault()
+          selectTab(next, { focus: true })
+        }
+        return h('div', { className: 'fsr-tabs', role: 'tablist', 'aria-label': t('tabsLabel') },
+          TAB_IDS.map((id) => {
+            const active = activeTab === id
+            return h('button', {
+              key: id,
               type: 'button',
-              className: 'fsr-chip',
-              onClick: () => void check(),
-            }, `v${String(current ?? '')} → v${state.latest}`)
-            : null,
-          state.updateAvailable === true && typeof state.latest === 'string'
-            ? (state.confirming
-                ? [
-                    h(Btn, { key: 'yes', variant: 'primary', disabled: state.phase === 'upgrading', onClick: () => void run() }, t('upgradeConfirm')),
-                    h(Btn, { key: 'no', disabled: state.phase === 'upgrading', onClick: () => setState((prev) => ({ ...prev, confirming: false })) }, t('upgradeCancel')),
-                  ]
-                : h(Btn, { key: 'upgrade', variant: 'primary', onClick: () => setState((prev) => ({ ...prev, confirming: true })) }, t('upgrade')))
-            : null,
-          h(Btn, { disabled: state.phase === 'checking' || state.phase === 'upgrading', onClick: () => void check() },
-            state.phase === 'checking' ? t('checking') : t('checkUpdate')))
-        return h('div', { className: 'fsr-header' },
-          h('h3', { className: 'fsr-h1' }, t('pageTitle')),
-          h('div', { className: 'fsr-version' },
-            versionLine,
-            state.phase === 'checked' && state.updateAvailable !== true
-              ? h('span', { className: 'fsr-ok', role: 'status' }, t('upToDate'))
-              : null,
-            state.phase === 'upgrading' ? h('span', { className: 'fsr-hint', role: 'status' }, t('upgrading')) : null,
-            state.phase === 'upgraded' ? h('span', { className: 'fsr-ok', role: 'status' }, state.done) : null,
-            state.phase === 'failed'
-              ? h('span', { className: 'fsr-err', role: 'status' },
-                  `${state.failureKind === 'upgrade' ? t('upgradeFailed') : t('checkFailed')}${state.failure}`,
-                  h(Btn, { onClick: () => void (state.failureKind === 'upgrade' ? run() : check()) }, t('retry')))
-              : null))
-      }
-
-      /** The connection card; a payload without `connection` degrades to one line. */
-      function ConnectionCard({ t, status }) {
-        const connection = status === null || typeof status !== 'object' ? undefined : status.connection
-        if (connection === undefined || connection === null || typeof connection !== 'object') {
-          return h('section', { className: 'fsr-card' },
-            h('h4', { className: 'fsr-title' }, t('sectionConnection')),
-            h('p', { className: 'fsr-status' }, `${t('connState')}: ${t('conn_unknown')}`))
-        }
-        const state = typeof connection.state === 'string' ? connection.state : 'unknown'
-        const stateLabel = t(`conn_${state}`) === `conn_${state}` ? t('conn_unknown') : t(`conn_${state}`)
-        const next = stampOf(connection.nextConnectTime)
-        const last = stampOf(connection.lastConnectTime)
-        const since = stampOf(connection.since)
-        return h('section', { className: 'fsr-card' },
-          h('h4', { className: 'fsr-title' }, t('sectionConnection')),
-          h('div', { className: 'fsr-grid' },
-            h('span', { className: 'fsr-dt' }, t('connState')),
-            h('span', { className: `fsr-dd ${state === 'connected' ? 'fsr-ok' : state === 'failed' ? 'fsr-err' : ''}` }, stateLabel),
-            h('span', { className: 'fsr-dt' }, t('connAttempts')),
-            h('span', { className: 'fsr-dd' }, String(connection.reconnectAttempts ?? 0)),
-            h('span', { className: 'fsr-dt' }, t('connLastError')),
-            h('span', { className: 'fsr-dd fsr-err' },
-              typeof connection.lastError === 'string' && connection.lastError !== '' ? connection.lastError : t('connNone')),
-            h('span', { className: 'fsr-dt' }, t('connNextConnect')),
-            h('span', { className: 'fsr-dd' }, next === undefined ? t('connNone') : next),
-            h('span', { className: 'fsr-dt' }, t('connLastConnect')),
-            h('span', { className: 'fsr-dd' }, last === undefined ? t('connNone') : last),
-            h('span', { className: 'fsr-dt' }, t('connSince')),
-            h('span', { className: 'fsr-dd' }, since === undefined ? t('connNone') : since),
-            h('span', { className: 'fsr-dt' }, t('boundSession')),
-            h('span', { className: 'fsr-dd fsr-code' },
-              status.boundSessionId === undefined || status.boundSessionId === null ? t('boundNone') : String(status.boundSessionId)),
-            h('span', { className: 'fsr-dt' }, t('lastChat')),
-            h('span', { className: 'fsr-dd fsr-code' },
-              status.lastChatId === undefined || status.lastChatId === null ? t('boundNone') : String(status.lastChatId))))
-      }
-
-      /** The read-only runtime card (armed / domain / pairing / operators / refs). */
-      function RuntimeCard({ t, status, phase, failure, load }) {
-        if (phase === 'loading' && status === null) {
-          return h('section', { className: 'fsr-card' },
-            h('h4', { className: 'fsr-title' }, t('sectionRuntime')),
-            h('p', { className: 'fsr-status' }, t('refreshing')))
-        }
-        if (phase === 'failed' && status === null) {
-          return h('section', { className: 'fsr-card' },
-            h('h4', { className: 'fsr-title' }, t('sectionRuntime')),
-            h('p', { className: 'fsr-err' }, `${t('loadFailed')}${failure}`),
-            h('div', null, h(Btn, { onClick: () => void load() }, t('retry'))))
-        }
-        const ops = status === null || typeof status !== 'object' ? null : status.operators
-        const creds = status === null || typeof status !== 'object' ? null : status.credentials
-        return h('section', { className: 'fsr-card' },
-          h('h4', { className: 'fsr-title' }, t('sectionRuntime'),
-            h(Btn, { onClick: () => void load(), style: { marginLeft: '8px' } }, t('refresh'))),
-          phase === 'failed' ? h('p', { className: 'fsr-err' }, `${t('loadFailed')}${failure}`) : null,
-          status === null ? null : h('div', { className: 'fsr-grid' },
-            h('span', { className: 'fsr-dt' }, 'armed'),
-            h('span', { className: 'fsr-dd' }, status.armed === true
-              ? h('span', { className: 'fsr-ok' }, t('armedYes'))
-              : h('span', { className: 'fsr-no' }, t('armedNo'))),
-            h('span', { className: 'fsr-dt' }, t('domain')),
-            h('span', { className: 'fsr-dd' }, String(status.domain)),
-            h('span', { className: 'fsr-dt' }, t('pairingMode')),
-            h('span', { className: 'fsr-dd' }, status.pairingMode === true ? t('pairingModeOn') : t('pairingModeOff')),
-            h('span', { className: 'fsr-dt' }, 'configured'),
-            h('span', { className: 'fsr-dd' }, status.configured === true
-              ? h('span', { className: 'fsr-ok' }, t('configuredYes'))
-              : h('span', { className: 'fsr-no' }, t('configuredNo'))),
-            h('span', { className: 'fsr-dt' }, t('stateScopeRow')),
-            h('span', { className: 'fsr-dd' }, String(status.stateScope)),
-            h('span', { className: 'fsr-dt' }, 'statePath'),
-            h('span', { className: 'fsr-dd fsr-code' }, String(status.statePath)),
-            ops === null || ops === undefined ? null : [
-              h('span', { className: 'fsr-dt', key: 'ops-dt' }, t('operators')),
-              h('span', { className: 'fsr-dd', key: 'ops-dd' },
-                h('div', null, `${t('operatorsConfig')}: ${ops.config.length}`),
-                h('div', null, `${t('operatorsPaired')}: ${ops.paired.length}`),
-                h('div', null, `${t('operatorsEnv')}: ${ops.env.length}`),
-                h('div', null, `${t('operatorsEffective')}: ${ops.effective.length}`),
-                ops.effective.length === 0
-                  ? h('div', { className: 'fsr-hint' }, t('operatorsEmpty'))
-                  : h('ul', { className: 'fsr-list' }, ops.effective.map((id) => h('li', { key: id, className: 'fsr-code' }, id)))),
-            ],
-            creds === null || creds === undefined ? null : [
-              h('span', { className: 'fsr-dt', key: 'cred-dt' }, t('credentials')),
-              h('span', { className: 'fsr-dd', key: 'cred-dd' },
-                h('div', null,
-                  `${t('appIdLabel')} (${creds.appIdRef}): `,
-                  creds.appIdConfigured === true
-                    ? h('span', { className: 'fsr-ok' }, t('credentialSet'))
-                    : h('span', { className: 'fsr-no' }, t('credentialUnset'))),
-                h('div', null,
-                  `${t('appSecretLabel')} (${creds.appSecretRef}): `,
-                  creds.appSecretConfigured === true
-                    ? h('span', { className: 'fsr-ok' }, t('credentialSet'))
-                    : h('span', { className: 'fsr-no' }, t('credentialUnset'))),
-                h('div', { className: 'fsr-hint' }, `${t('credentialSource')}: ${String(creds.source)}`)),
-            ]))
-      }
-
-      /** A native secret field (no Harness Client package). */
-      function SecretField({ id, label, hint, disabled, text, onEdit, stateLabel }) {
-        return h('div', { className: 'fsr-row' },
-          h('label', { className: 'fsr-label', htmlFor: id }, label,
-            stateLabel === undefined || stateLabel === '' ? null : h('span', { className: 'fsr-hint' }, ` — ${stateLabel}`)),
-          hint === undefined ? null : h('span', { className: 'fsr-hint' }, hint),
-          h('input', {
-            id,
-            className: 'fsr-input',
-            type: 'password',
-            value: text,
-            disabled: disabled === true,
-            autoComplete: 'off',
-            onChange: (event) => onEdit(event.currentTarget.value),
+              role: 'tab',
+              id: `fsr-tab-${id}`,
+              'aria-selected': active,
+              'aria-controls': `fsr-panel-${id}`,
+              tabIndex: active ? 0 : -1,
+              'data-fsr-focus': `tab:${id}`,
+              className: `fsr-tab${active ? ' is-active' : ''}`,
+              onClick: () => selectTab(id, { focus: true }),
+              onKeyDown,
+            }, t(`tab_${id}`))
           }))
       }
 
-      /** One credential field + save/clear with confirmation. */
-      function CredentialField({ t, refName, label, actions }) {
-        const [state, setState] = useState({ loaded: false, configured: false, writable: true })
+      function TopBar({ t, versionChip, activeTab, selectTab }) {
+        return h('header', { className: 'fsr-topbar' },
+          h('div', { className: 'fsr-topbar-inner' },
+            h('div', { className: 'fsr-title-block' },
+              h('h2', { className: 'fsr-title-page' }, t('pageTitle')),
+              h('span', { className: 'fsr-chip fsr-chip-version' }, versionChip)),
+            h('div', { className: 'fsr-topbar-tools' }, h(TabBar, { t, activeTab, selectTab }))))
+      }
+
+      /** Unknown-state metrics: never derive unknown into false. */
+      function UnknownMetrics({ t }) {
+        const unknown = () => h('span', { className: 'fsr-state fsr-state-muted' }, t('conn_unknown'))
+        return h('div', { className: 'fsr-metrics' },
+          h(Metric, { label: t('connState') }, unknown()),
+          h(Metric, { label: t('metricArmed') }, unknown()),
+          h(Metric, { label: t('metricConfigured') }, unknown()),
+          h(Metric, { label: t('boundSession') }, unknown()))
+      }
+
+      /** Status tab: one snapshot, one refresh control, four metric cards. */
+      function StatusTab({ t, rpc, status, norm, mode, phase, failure, load, busy, updatedAt, requestFocus, upgrade }) {
+        const secure = (value) => (value === undefined || value === null ? t('connNone') : String(value))
+        const stateKey = norm !== null && norm.connection !== null ? connKeyOf(norm.connection.state) : 'unknown'
+        const stateTone = connToneOf(stateKey)
+        const metrics = norm === null ? null : h('div', { className: 'fsr-metrics' },
+          h(Metric, { label: t('connState') },
+            h('span', { className: `fsr-state ${stateTone}` },
+              h('span', { className: 'fsr-dot', 'aria-hidden': true }),
+              t(`conn_${stateKey}`))),
+          h(Metric, { label: t('metricArmed') },
+            norm.armed === true
+              ? h('span', { className: 'fsr-state fsr-state-ok' }, t('armedYes'))
+              : norm.armed === false
+                ? h('span', { className: 'fsr-state fsr-state-muted' }, t('armedNo'))
+                : h('span', { className: 'fsr-state fsr-state-muted' }, t('conn_unknown'))),
+          h(Metric, { label: t('metricConfigured') },
+            norm.configured === true
+              ? h('span', { className: 'fsr-state fsr-state-ok' }, t('configuredYes'))
+              : norm.configured === false
+                ? h('span', { className: 'fsr-state fsr-state-muted' }, t('configuredNo'))
+                : h('span', { className: 'fsr-state fsr-state-muted' }, t('conn_unknown'))),
+          h(Metric, { label: t('boundSession') },
+            norm.boundSessionId === undefined || norm.boundSessionId === null || norm.boundSessionId === ''
+              ? h('span', { className: 'fsr-muted' }, t('boundNone'))
+              : h('span', { className: 'fsr-code fsr-break' }, String(norm.boundSessionId))))
+        const reloadWithFocus = () => {
+          if (busy === true) return
+          const promise = load()
+          if (promise !== undefined && promise !== null && typeof promise.then === 'function') {
+            promise.then(() => { if (typeof requestFocus === 'function') requestFocus(['refresh', 'retry']) })
+          }
+        }
+        if (mode === 'norpc' || mode === 'loading' || mode === 'failed' || mode === 'empty') {
+          let card
+          if (mode === 'norpc') {
+            card = h(Notice, { tone: 'danger' }, t('rpcUnavailable'))
+          } else if (mode === 'loading') {
+            card = h('div', { className: 'fsr-card fsr-state-card' },
+              h('div', { className: 'fsr-state-msg', role: 'status' }, t('refreshing')),
+              h('div', { className: 'fsr-skeleton', 'aria-hidden': true },
+                h('span', null, ''), h('span', null, ''), h('span', null, '')))
+          } else if (mode === 'failed') {
+            card = h('div', { className: 'fsr-card fsr-state-card' },
+              h('div', { className: 'fsr-state-title fsr-err-text' }, `${t('loadFailed')}${failure}`),
+              h('div', { className: 'fsr-state-actions' },
+                h(Btn, { small: true, softDisabled: busy === true, 'data-fsr-focus': 'retry', onClick: reloadWithFocus },
+                  busy === true ? t('refreshing') : t('retry'))))
+          } else {
+            card = h('div', { className: 'fsr-card fsr-state-card' },
+              h('div', { className: 'fsr-state-title' }, t('emptyStatusTitle')),
+              h('p', { className: 'fsr-field-desc' }, t('emptyStatusBody')),
+              h('div', { className: 'fsr-state-actions' },
+                h(Btn, { small: true, softDisabled: busy === true, 'data-fsr-focus': 'retry', onClick: reloadWithFocus },
+                  busy === true ? t('refreshing') : t('reload'))))
+          }
+          return h('div', { className: 'fsr-tab-content' },
+            h(UnknownMetrics, { t }),
+            card,
+            h('div', { className: 'fsr-status-grid' },
+              h(Card, { title: t('sectionConnection') },
+                h('dl', { className: 'fsr-kv' },
+                  h(KvRow, { key: 'state', label: t('connState') },
+                    h('span', { className: 'fsr-muted' }, t('conn_unknown')))))))
+        }
+        const top = h('div', { className: 'fsr-status-top' },
+          h('div', { className: 'fsr-status-toolbar' },
+            h('span', { className: 'fsr-updated' },
+              `${t('lastUpdated')} `,
+              h('time', null, updatedAt === '' ? t('connNone') : updatedAt)),
+            h(Btn, {
+              small: true,
+              softDisabled: busy === true,
+              'data-fsr-focus': 'refresh',
+              onClick: () => void load(),
+            }, busy === true ? t('refreshing') : t('refresh'))))
+        const conn = norm.connection
+        const connectionRows = conn === null
+          ? [h(KvRow, { key: 'state', label: t('connState') }, h('span', { className: 'fsr-muted' }, t('conn_unknown')))]
+          : [
+              h(KvRow, { key: 'attempts', label: t('connAttempts') },
+                h('span', { className: 'fsr-num' }, String(conn.reconnectAttempts ?? 0))),
+              h(KvRow, { key: 'lastError', label: t('connLastError') },
+                typeof conn.lastError === 'string' && conn.lastError !== ''
+                  ? h('span', { className: 'fsr-err-text fsr-break' }, conn.lastError)
+                  : h('span', { className: 'fsr-muted' }, t('connNone'))),
+              h(KvRow, { key: 'next', label: t('connNextConnect') },
+                h('span', { className: 'fsr-num' }, secure(stampOf(conn.nextConnectTime)))),
+              h(KvRow, { key: 'last', label: t('connLastConnect') },
+                h('span', { className: 'fsr-num' }, secure(stampOf(conn.lastConnectTime)))),
+              h(KvRow, { key: 'since', label: t('connSince') },
+                h('span', { className: 'fsr-num' }, secure(stampOf(conn.since)))),
+              h(KvRow, { key: 'lastChat', label: t('lastChat') },
+                norm.lastChatId === undefined || norm.lastChatId === null
+                  ? h('span', { className: 'fsr-muted' }, t('boundNone'))
+                  : h('span', { className: 'fsr-code fsr-break' }, String(norm.lastChatId))),
+            ]
+        const runtimeRows = [
+          h(KvRow, { key: 'domain', label: t('domain') },
+            h('span', { className: 'fsr-code' }, secure(norm.domain))),
+          h(KvRow, { key: 'pairing', label: t('pairingMode') },
+            norm.pairingMode === true ? t('pairingModeOn') : t('pairingModeOff')),
+          h(KvRow, { key: 'stateScope', label: t('stateScopeRow') },
+            h('span', { className: 'fsr-code' }, secure(norm.stateScope))),
+          h(KvRow, { key: 'statePath', label: t('statePathRow') },
+            h('span', { className: 'fsr-code fsr-break' }, secure(norm.statePath))),
+        ]
+        const ops = norm.operators === null ? { config: [], paired: [], env: [], effective: [] } : norm.operators
+        const statBrick = (label, count) => h('div', { className: 'fsr-stat' },
+          h('span', { className: 'fsr-stat-label' }, label),
+          h('span', { className: 'fsr-stat-value' }, String(count)))
+        const operatorsBody = [
+          h('div', { key: 'stats', className: 'fsr-stat-grid' },
+            statBrick(t('operatorsConfig'), ops.config.length),
+            statBrick(t('operatorsPaired'), ops.paired.length),
+            statBrick(t('operatorsEnv'), ops.env.length),
+            statBrick(t('operatorsEffective'), ops.effective.length)),
+          ops.effective.length === 0
+            ? h('p', { key: 'empty', className: 'fsr-muted' }, t('operatorsEmpty'))
+            : h('ul', { key: 'list', className: 'fsr-op-list', 'aria-label': t('operatorsEffective') },
+                ops.effective.map((id) => h('li', { key: String(id) }, String(id)))),
+        ]
+        const creds = norm.credentials === null ? {} : norm.credentials
+        const credRow = (key, label, ref, configured) => h(KvRow, { key, label },
+          h('span', { className: 'fsr-code fsr-break' }, String(ref)), ' ',
+          h('span', { className: configured ? 'fsr-badge fsr-badge-ok' : 'fsr-badge fsr-badge-neutral' },
+            configured ? t('credentialSet') : t('credentialUnset')))
+        const credentialsBody = h('dl', { className: 'fsr-kv' },
+          credRow('appId', t('appIdLabel'), creds.appIdRef ?? DEFAULT_APP_ID_REF, creds.appIdConfigured === true),
+          credRow('appSecret', t('appSecretLabel'), creds.appSecretRef ?? DEFAULT_APP_SECRET_REF, creds.appSecretConfigured === true),
+          h(KvRow, { key: 'source', label: t('credentialSource') },
+            h('span', { className: 'fsr-code' }, creds.source === undefined ? t('connNone') : String(creds.source))))
+        return h('div', { className: 'fsr-tab-content' },
+          top,
+          mode === 'stale'
+            ? h('div', { className: 'fsr-stale', role: 'status' }, `${t('loadFailed')}${failure}`)
+            : null,
+          metrics,
+          h('div', { className: 'fsr-status-grid' },
+            h(Card, { title: t('sectionConnection') }, h('dl', { className: 'fsr-kv' }, connectionRows)),
+            h(Card, { title: t('sectionRuntime') }, h('dl', { className: 'fsr-kv' }, runtimeRows)),
+            h(VersionCard, { t, rpc, upgrade, requestFocus }),
+            rpc !== undefined
+              ? h(Card, { title: t('sectionActions') },
+                  h(ActionRow, { t, rpc, requestFocus, onDone: () => void load() }))
+              : null,
+            h(Card, { title: t('operators'), className: 'fsr-span-2' }, operatorsBody),
+            h(Card, {
+              title: t('credentials'),
+              className: 'fsr-span-2',
+              foot: formatOf(t('credentialsReadOnlyHint'), { tab: t('tab_credentials') }),
+            }, credentialsBody)))
+      }
+
+      /** Version/upgrade card: current, latest, update status, actions. */
+      function VersionCard({ t, rpc, upgrade, requestFocus }) {
+        const [confirming, setConfirming] = useState(false)
+        const busy = upgrade.phase === 'checking' || upgrade.phase === 'upgrading'
+        const currentText = upgrade.current === undefined || upgrade.current === null ? t('connNone') : String(upgrade.current)
+        const latestText = upgrade.latest === undefined || upgrade.latest === null ? t('connNone') : String(upgrade.latest)
+        const focus = (list) => { if (typeof requestFocus === 'function') requestFocus(list) }
+        const runWithFocus = (promise) => {
+          if (promise !== undefined && promise !== null && typeof promise.then === 'function') {
+            promise.then(() => focus(['check']))
+          }
+        }
+        let statusNode
+        if (rpc === undefined) {
+          statusNode = h('span', { className: 'fsr-muted' }, t('connNone'))
+        } else if (upgrade.phase === 'checking') {
+          statusNode = h('span', { className: 'fsr-hint' }, t('checking'))
+        } else if (upgrade.phase === 'upgrading') {
+          statusNode = h('span', { className: 'fsr-hint' }, t('upgrading'))
+        } else if (upgrade.phase === 'upgraded') {
+          statusNode = h('span', { className: 'fsr-ok-text' }, upgrade.done)
+        } else if (upgrade.phase === 'failed') {
+          statusNode = [
+            h('span', { key: 'msg', className: 'fsr-err-text' },
+              `${upgrade.failureKind === 'upgrade' ? t('upgradeFailed') : t('checkFailed')}${upgrade.failure}`),
+            h(Btn, {
+              key: 'retry',
+              variant: 'quiet',
+              small: true,
+              'data-fsr-focus': 'version-retry',
+              onClick: () => {
+                if (upgrade.failureKind === 'upgrade') runWithFocus(upgrade.run())
+                else runWithFocus(upgrade.check())
+              },
+            }, t('retry')),
+          ]
+        } else if (upgrade.updateAvailable === true && typeof upgrade.latest === 'string') {
+          statusNode = h('button', {
+            type: 'button',
+            className: 'fsr-chip fsr-chip-accent fsr-chip-btn',
+            title: t('checkUpdate'),
+            'data-fsr-focus': 'version-chip',
+            onClick: () => void upgrade.check(),
+          }, `v${String(upgrade.current ?? '')} → v${upgrade.latest}`)
+        } else {
+          statusNode = h('span', { className: 'fsr-ok-text' }, t('upToDate'))
+        }
+        const buttons = []
+        if (rpc !== undefined) {
+          if (confirming) {
+            buttons.push(h(Btn, {
+              key: 'confirm',
+              variant: 'primary',
+              small: true,
+              disabled: busy,
+              'data-fsr-focus': 'upgrade-confirm',
+              onClick: () => { setConfirming(false); runWithFocus(upgrade.run()) },
+            }, t('upgradeConfirm')))
+            buttons.push(h(Btn, {
+              key: 'cancel',
+              small: true,
+              disabled: busy,
+              'data-fsr-focus': 'upgrade-cancel',
+              onClick: () => { setConfirming(false); focus(['upgrade', 'check']) },
+            }, t('upgradeCancel')))
+            buttons.push(h('span', { key: 'hint', className: 'fsr-hint' }, t('confirmHint')))
+          } else if (upgrade.updateAvailable === true && typeof upgrade.latest === 'string' && upgrade.phase === 'checked') {
+            buttons.push(h(Btn, {
+              key: 'upgrade',
+              variant: 'primary',
+              small: true,
+              'data-fsr-focus': 'upgrade',
+              onClick: () => { setConfirming(true); focus(['upgrade-confirm']) },
+            }, t('upgrade')))
+          }
+          buttons.push(h(Btn, {
+            key: 'check',
+            small: true,
+            softDisabled: busy,
+            'data-fsr-focus': 'check',
+            onClick: () => { if (!busy) void upgrade.check() },
+          }, upgrade.phase === 'checking' ? t('checking') : t('checkUpdate')))
+        }
+        return h(Card, { title: t('sectionVersion') },
+          h('dl', { className: 'fsr-kv' },
+            h(KvRow, { key: 'current', label: t('currentVersion') },
+              h('span', { className: 'fsr-code' }, currentText)),
+            h(KvRow, { key: 'latest', label: t('latestVersion') },
+              h('span', { className: 'fsr-code' }, latestText)),
+            h(KvRow, { key: 'update', label: t('updateStatusRow') }, statusNode)),
+          buttons.length === 0 ? null : h('div', { className: 'fsr-action-bar' }, buttons))
+      }
+
+      /** The unbind / reconnect actions row, each with a confirmation click. */
+      function ActionRow({ t, rpc, onDone, requestFocus }) {
+        const [confirming, setConfirming] = useState(null)
+        const [busy, setBusy] = useState(false)
+        const [notice, setNotice] = useState(null)
+        const focus = (list) => { if (typeof requestFocus === 'function') requestFocus(list) }
+        const run = async (endpoint, doneText) => {
+          setBusy(true)
+          setNotice(null)
+          try {
+            await rpc(endpoint)
+            setNotice({ ok: true, text: doneText })
+            setConfirming(null)
+            if (onDone !== undefined) onDone()
+          } catch (error) {
+            setNotice({ ok: false, text: `${t('actionFailed')}${messageOf(error)}` })
+          } finally {
+            setBusy(false)
+            setConfirming(null)
+            focus([endpoint])
+          }
+        }
+        const one = (key, label, confirmLabel, doneText) => confirming === key
+          ? [
+              h(Btn, {
+                key: `${key}-yes`,
+                variant: 'primary',
+                small: true,
+                disabled: busy,
+                'data-fsr-focus': `${key}-confirm`,
+                onClick: () => void run(key, doneText),
+              }, confirmLabel),
+              h(Btn, {
+                key: `${key}-no`,
+                small: true,
+                disabled: busy,
+                'data-fsr-focus': `${key}-cancel`,
+                onClick: () => { setConfirming(null); focus([key]) },
+              }, t('clearCancel')),
+              h('span', { key: `${key}-hint`, className: 'fsr-hint' }, t('confirmHint')),
+            ]
+          : h(Btn, {
+              key,
+              small: true,
+              disabled: busy,
+              'data-fsr-focus': key,
+              onClick: () => { setConfirming(key); focus([`${key}-confirm`]) },
+            }, label)
+        return [
+          h('div', { key: 'bar', className: 'fsr-action-bar' },
+            one('unbind', t('unbind'), t('unbindConfirm'), t('unbindDone')),
+            one('reconnect', t('reconnect'), t('reconnectConfirm'), t('reconnectDone'))),
+          notice === null
+            ? null
+            : h('div', {
+                key: 'notice',
+                className: `fsr-action-notice ${notice.ok ? 'fsr-ok-text' : 'fsr-err-text'}`,
+                role: 'status',
+              }, notice.text),
+        ]
+      }
+
+      /** Volatile tab: 12 hot-applied keys through the host settings form. */
+      function VolatileTab({ t, source, snapshot }) {
+        return h('div', { className: 'fsr-tab-content' },
+          h(Card, {
+            title: t('groupVolatile'),
+            note: t('cardNoteVolatile'),
+          },
+          source === undefined
+            ? h(Notice, { tone: 'warn' }, t('configUnavailable'))
+            : h('div', { className: 'fsr-field-list' },
+                VOLATILE_ROWS.map((row) => h(VolatileRow, {
+                  key: row.key,
+                  t,
+                  source,
+                  snapshot,
+                  configKey: row.key,
+                  kind: row.kind,
+                  options: row.options,
+                  min: row.min,
+                  max: row.max,
+                  step: row.step,
+                })))))
+      }
+
+      /** Identity tab: 6 keys through feishu/config/write (bot reconnects). */
+      function IdentityTab({ t, rpc, snapshot, status, onWritten }) {
+        return h('div', { className: 'fsr-tab-content' },
+          h(Card, {
+            title: t('tab_identity'),
+            note: t('cardNoteIdentity'),
+          },
+          rpc === undefined
+            ? h(Notice, { tone: 'danger' }, t('identityUnavailable'))
+            : [
+                h(Notice, { key: 'notice', tone: 'warn' }, t('identityNotice')),
+                h('div', { key: 'fields', className: 'fsr-field-list' },
+                  IDENTITY_ROWS.map((row) => h(IdentityRow, {
+                    key: row.key,
+                    t,
+                    rpc,
+                    snapshot,
+                    status,
+                    onWritten,
+                    configKey: row.key,
+                    kind: row.kind,
+                    options: row.options,
+                  }))),
+              ]))
+      }
+
+      /** A native secret input field with save/clear and inline confirmation. */
+      function CredentialField({ t, which, refName, label, actions, requestFocus, onWritten, notifyReadOnly }) {
+        const [state, setState] = useState({ loaded: false, configured: false, writable: true, unavailable: false })
         const [draft, setDraft] = useState('')
         const [phase, setPhase] = useState('idle')
         const [failure, setFailure] = useState('')
         const [confirming, setConfirming] = useState(false)
+        const focus = (list) => { if (typeof requestFocus === 'function') requestFocus(list) }
         const load = useCallback(async () => {
           try {
             const next = await actions.describe(refName)
-            setState({ loaded: true, configured: next.configured, writable: next.writable })
+            setState({ loaded: true, configured: next.configured === true, writable: next.writable !== false, unavailable: false })
           } catch (error) {
-            setState({ loaded: false, configured: false, writable: false })
+            setState({ loaded: false, configured: false, writable: false, unavailable: true })
             setFailure(messageOf(error))
           }
         }, [actions, refName])
@@ -1360,9 +1774,12 @@ body[data-ds-dark-theme] .fsr-select{background-image:url("data:image/svg+xml,%3
             await actions.setKey(refName, draft.trim())
             setDraft('')
             setPhase('saved')
+            if (typeof onWritten === 'function') onWritten()
+            focus([`cred-input:${which}`])
           } catch (error) {
             setPhase('failed')
             setFailure(messageOf(error))
+            focus([`cred-save:${which}`, `cred-input:${which}`])
           }
           await load()
         }
@@ -1373,71 +1790,119 @@ body[data-ds-dark-theme] .fsr-select{background-image:url("data:image/svg+xml,%3
             await actions.clearKey(refName)
             setPhase('cleared')
             setConfirming(false)
+            if (typeof onWritten === 'function') onWritten()
+            focus([`cred-input:${which}`])
           } catch (error) {
             setPhase('failed')
             setFailure(messageOf(error))
+            focus([`cred-clear-confirm:${which}`, `cred-clear:${which}`])
           }
           await load()
         }
-        const stateLabel = state.loaded ? (state.configured ? t('keySet') : t('keyUnset')) : ''
-        const controls = [h(SecretField, {
-          key: 'field',
-          id: `feishu-cred-${refName}`,
-          label,
-          hint: formatOf(t('credentialHint'), { ref: refName }),
-          disabled: busy || state.loaded && !state.writable,
-          text: draft,
-          stateLabel,
-          onEdit: (text) => { setDraft(text); if (!busy) { setPhase('idle'); setFailure('') } },
-        })]
-        controls.push(h('div', { key: 'controls', className: 'fsr-field' },
-          h(Btn, { variant: 'primary', disabled: busy || draft.trim() === '', onClick: () => void save() },
-            phase === 'saving' ? t('savingKey') : t('save')),
-          state.configured && state.writable ? (confirming
+        const inputId = `fsr-cred-${which}`
+        const descId = `fsr-cred-desc-${which}`
+        const fbId = `fsr-cred-fb-${which}`
+        const disabled = busy || (state.loaded && !state.writable)
+        const clearControls = state.configured && state.writable
+          ? (confirming
             ? [
-                h(Btn, { key: 'confirm', disabled: busy, onClick: () => void clear() }, t('clearConfirm')),
-                h(Btn, { key: 'cancel', disabled: busy, onClick: () => setConfirming(false) }, t('clearCancel')),
+                h(Btn, {
+                  key: 'confirm',
+                  variant: 'primary',
+                  small: true,
+                  softDisabled: busy,
+                  'data-fsr-focus': `cred-clear-confirm:${which}`,
+                  onClick: () => { if (!busy) void clear() },
+                }, t('clearConfirm')),
+                h(Btn, {
+                  key: 'cancel',
+                  small: true,
+                  softDisabled: busy,
+                  'data-fsr-focus': `cred-clear-cancel:${which}`,
+                  onClick: () => { if (!busy) { setConfirming(false); focus([`cred-input:${which}`]) } },
+                }, t('clearCancel')),
+                h('span', { key: 'hint', className: 'fsr-hint' }, t('confirmHint')),
               ]
-            : h(Btn, { key: 'ask', disabled: busy, onClick: () => setConfirming(true) }, t('clear')))
-          : null,
-          phase === 'saved' ? h('span', { className: 'fsr-ok', key: 'saved' }, t('saved')) : null,
-          phase === 'cleared' ? h('span', { className: 'fsr-ok', key: 'cleared' }, t('cleared')) : null,
-          phase === 'failed' ? h('span', { className: 'fsr-err', key: 'failed' }, `${t('saveFailed')}: ${failure}`) : null))
-        return h('div', { className: 'fsr-row' }, ...controls)
+            : h(Btn, {
+                variant: 'quiet',
+                small: true,
+                softDisabled: busy,
+                'data-fsr-focus': `cred-clear:${which}`,
+                onClick: () => { if (!busy) { setConfirming(true); focus([`cred-clear-confirm:${which}`]) } },
+              }, t('clear')))
+          : null
+        return h('div', { className: 'fsr-cred-field' },
+          h('label', { className: 'fsr-field-name', htmlFor: inputId }, label,
+            state.loaded
+              ? h('span', { className: `fsr-cred-state ${state.configured ? 'is-on' : 'is-off'}` },
+                  ` — ${state.configured ? t('credentialSet') : t('credentialUnset')}`)
+              : null),
+          h('p', { className: 'fsr-field-desc', id: descId }, formatOf(t('credentialHint'), { ref: refName })),
+          state.unavailable
+            ? h('div', { key: 'unavailable', className: 'fsr-notice fsr-notice-warn', role: 'status' }, t('credUnavailable'))
+            : null,
+          state.loaded && !state.writable && notifyReadOnly === true
+            ? h('div', { key: 'readonly', className: 'fsr-notice fsr-notice-warn', role: 'status' }, t('credReadOnly'))
+            : null,
+          h('div', { className: 'fsr-cred-row' },
+            h('input', {
+              id: inputId,
+              className: 'fsr-input',
+              type: 'password',
+              value: draft,
+              autoComplete: 'off',
+              disabled,
+              'data-fsr-focus': `cred-input:${which}`,
+              'aria-describedby': `${descId} ${fbId}`,
+              onChange: (event) => {
+                setDraft(event.currentTarget.value)
+                if (!busy) { setPhase('idle'); setFailure('') }
+              },
+            }),
+            h(Btn, {
+              variant: 'primary',
+              small: true,
+              disabled: (state.loaded && !state.writable) || draft.trim() === '',
+              softDisabled: busy,
+              'data-fsr-focus': `cred-save:${which}`,
+              onClick: () => { if (!busy) void save() },
+            }, phase === 'saving' ? t('savingKey') : t('save')),
+            clearControls),
+          h('div', { className: 'fsr-cred-feedback', id: fbId, role: 'status', 'aria-live': 'polite' },
+            phase === 'saved' ? h('span', { className: 'fsr-fb-ok' }, t('saved')) : null,
+            phase === 'cleared' ? h('span', { className: 'fsr-fb-ok' }, t('cleared')) : null,
+            phase === 'failed' ? h('span', { className: 'fsr-fb-err' }, `${t('saveFailed')}: ${failure}`) : null))
       }
 
-      /** The unbind / reconnect actions row, each with a confirmation click. */
-      function ActionRow({ t, rpc, onDone }) {
-        const [confirming, setConfirming] = useState(null)
-        const [busy, setBusy] = useState(false)
-        const [notice, setNotice] = useState(null)
-        const run = async (endpoint, doneText) => {
-          setBusy(true)
-          setNotice(null)
-          try {
-            await rpc(endpoint)
-            setNotice({ ok: true, text: doneText })
-            setConfirming(null)
-            if (onDone !== undefined) onDone()
-          } catch (error) {
-            setNotice({ ok: false, text: `${t('actionFailed')}${messageOf(error)}` })
-          } finally {
-            setBusy(false)
-          }
+      /** Credentials tab: two secret fields + the credential service seam. */
+      function CredentialsTab({ t, actions, refOf, onWritten, requestFocus }) {
+        if (actions === undefined || typeof actions.describe !== 'function') {
+          return h('div', { className: 'fsr-tab-content' },
+            h(Card, { title: t('sectionCredentials') },
+              h(Notice, { tone: 'warn' }, t('credUnavailable'))))
         }
-        const one = (key, label, confirmLabel, doneText) => confirming === key
-          ? [
-              h(Btn, { key: `${key}-yes`, variant: 'primary', disabled: busy, onClick: () => void run(key, doneText) }, confirmLabel),
-              h(Btn, { key: `${key}-no`, disabled: busy, onClick: () => setConfirming(null) }, t('clearCancel')),
-            ]
-          : h(Btn, { key, disabled: busy, onClick: () => setConfirming(key) }, label)
-        return h('div', { className: 'fsr-actions' },
-          one('unbind', t('unbind'), t('unbindConfirm'), t('unbindDone')),
-          one('reconnect', t('reconnect'), t('reconnectConfirm'), t('reconnectDone')),
-          confirming !== null ? h('span', { className: 'fsr-hint' }, t('confirmHint')) : null,
-          notice === null
-            ? null
-            : h('span', { className: notice.ok ? 'fsr-ok' : 'fsr-err', role: 'status' }, notice.text))
+        return h('div', { className: 'fsr-tab-content' },
+          h(Card, { title: t('sectionCredentials') },
+            h(CredentialField, {
+              which: 'appId',
+              t,
+              refName: refOf('appIdRef', DEFAULT_APP_ID_REF),
+              label: t('appIdLabel'),
+              actions,
+              requestFocus,
+              onWritten,
+              notifyReadOnly: true,
+            }),
+            h(CredentialField, {
+              which: 'appSecret',
+              t,
+              refName: refOf('appSecretRef', DEFAULT_APP_SECRET_REF),
+              label: t('appSecretLabel'),
+              actions,
+              requestFocus,
+              onWritten,
+              notifyReadOnly: false,
+            })))
       }
 
       /** Normalize `props.formSource` (new) or `props.form` (row page) into one seam. */
@@ -1471,7 +1936,7 @@ body[data-ds-dark-theme] .fsr-select{background-image:url("data:image/svg+xml,%3
         return h(PageBody, { ...props, t: tBound })
       }
 
-      /** The page body — every hook of the page lives here. */
+      /** The page body — every shared hook lives here, unconditionally. */
       function PageBody(props) {
         // A throwing host translator must never blank the page — fall back to
         // the raw key.
@@ -1491,6 +1956,7 @@ body[data-ds-dark-theme] .fsr-select{background-image:url("data:image/svg+xml,%3
         const pageClass = props.standalone === true
           ? 'fsr-page fsr-page-standalone'
           : 'fsr-page'
+        const hostPath = props.standalone === true ? 'main' : 'row'
         const actions = typeof props.describe === 'function'
           ? { describe: props.describe, setKey: props.setKey, clearKey: props.clearKey }
           : undefined
@@ -1509,29 +1975,65 @@ body[data-ds-dark-theme] .fsr-select{background-image:url("data:image/svg+xml,%3
           }
           return () => { if (typeof unsubscribe === 'function') unsubscribe() }
         }, [source])
-        const { status, phase, failure, load } = useStatus(rpc)
+        const rootRef = useRef(null)
+        const requestFocus = useFocusRequest(rootRef)
+        const { status, phase, failure, load, busy, updatedAt } = useStatus(rpc)
+        const norm = useMemo(() => normalizeStatus(status), [status])
+        const mode = statusModeOf(rpc, status, phase)
+        const upgrade = useUpgrade({
+          rpc,
+          t: tBound,
+          version: norm === null ? undefined : norm.version,
+        })
+        const [activeTab, selectTab] = useActiveTab(requestFocus)
         try {
           const value = snapshot === undefined || snapshot.value === undefined ? {} : snapshot.value
-        const refOf = (key, fallback) => String(configValueOf(snapshot, status, key) ?? value[key] ?? fallback)
-          return h('div', { className: pageClass },
-            h(PageHeader, { t: tBound, rpc, version: status === null ? undefined : status.version }),
-            rpc === undefined
-              ? h('p', { className: 'fsr-status' }, tBound('rpcUnavailable'))
-              : null,
-            h(ConnectionCard, { t: tBound, status }),
-            h(RuntimeCard, { t: tBound, status, phase, failure, load }),
-            h(ConfigSection, { t: tBound, source, snapshot, status, rpc, onWritten: () => void load() }),
-            actions !== undefined && actions.describe !== undefined
-              ? h('section', { className: 'fsr-card' },
-                  h('h4', { className: 'fsr-title' }, tBound('sectionCredentials')),
-                  h(CredentialField, { t: tBound, refName: refOf('appIdRef', DEFAULT_APP_ID_REF), label: tBound('appIdLabel'), actions }),
-                  h(CredentialField, { t: tBound, refName: refOf('appSecretRef', DEFAULT_APP_SECRET_REF), label: tBound('appSecretLabel'), actions }))
-              : null,
-            rpc !== undefined
-              ? h('section', { className: 'fsr-card' },
-                  h('h4', { className: 'fsr-title' }, tBound('sectionActions')),
-                  h(ActionRow, { t: tBound, rpc, onDone: () => void load() }))
-              : null)
+          const refOf = (key, fallback) => String(configValueOf(snapshot, status, key) ?? value[key] ?? fallback)
+          const showVersion = mode === 'ready' || mode === 'stale'
+          let versionChip = tBound('connNone')
+          if (showVersion && upgrade.current !== undefined && upgrade.current !== null) {
+            const text = String(upgrade.current)
+            versionChip = text.startsWith('v') ? text : `v${text}`
+          }
+          const hidden = (id) => activeTab !== id
+          return h('div', {
+            className: pageClass,
+            'data-fsr-host': hostPath,
+            ref: rootRef,
+          },
+          h(PageMount, { load, check: upgrade.check }),
+          h(TopBar, { t: tBound, versionChip, activeTab, selectTab }),
+          h('div', { className: 'fsr-body' },
+            h('section', {
+              role: 'tabpanel',
+              id: 'fsr-panel-status',
+              'aria-labelledby': 'fsr-tab-status',
+              className: 'fsr-tab-panel',
+              hidden: hidden('status'),
+            }, h(StatusTab, {
+              t: tBound, rpc, status, norm, mode, phase, failure, load, busy, updatedAt, requestFocus, upgrade,
+            })),
+            h('section', {
+              role: 'tabpanel',
+              id: 'fsr-panel-volatile',
+              'aria-labelledby': 'fsr-tab-volatile',
+              className: 'fsr-tab-panel',
+              hidden: hidden('volatile'),
+            }, h(VolatileTab, { t: tBound, source, snapshot })),
+            h('section', {
+              role: 'tabpanel',
+              id: 'fsr-panel-identity',
+              'aria-labelledby': 'fsr-tab-identity',
+              className: 'fsr-tab-panel',
+              hidden: hidden('identity'),
+            }, h(IdentityTab, { t: tBound, rpc, snapshot, status, onWritten: () => void load() })),
+            h('section', {
+              role: 'tabpanel',
+              id: 'fsr-panel-credentials',
+              'aria-labelledby': 'fsr-tab-credentials',
+              className: 'fsr-tab-panel',
+              hidden: hidden('credentials'),
+            }, h(CredentialsTab, { t: tBound, actions, refOf, onWritten: () => void load(), requestFocus }))))
         } catch (error) {
           return h('p', { className: 'fsr-err' }, `${tBound('sectionUnavailable')}${messageOf(error)}`)
         }
