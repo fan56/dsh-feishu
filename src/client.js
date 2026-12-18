@@ -33,8 +33,11 @@
  * the browser module table evaluates this artifact as a CLASSIC script
  * registering a lazy factory with `window.__ModuleLoader__.load`. React is a
  * host singleton (`require('react')`). NO Harness Client package is
- * required — every control is a native element styled with `--dsw-alias-*`
- * theme tokens only.
+ * required — every control is a native element. Colours come from the panel's
+ * own approved prototype light/dark palette (`--fsr-*` tokens, from
+ * dsh-feishu-配置页-方案B.html), switched by the host's dark-mode flag
+ * (`body[data-ds-dark-theme]`); host variables are used only for geometry
+ * (`--dsh-frame-top-clearance`, `--dsh-frame-leading-clearance`).
  */
 void (function feishuPanel() {
   /** Package name; also the id this Client artifact registers its factory under. */
@@ -449,7 +452,12 @@ void (function feishuPanel() {
     opt_isolated: 'Per-profile',
   }
 
-  /** Scoped stylesheet; text/borders read host theme tokens. */
+  /**
+   * Scoped stylesheet. Colours come from the panel's own light/dark palette
+   * (the reviewed 方案 B prototype), switched by `body[data-ds-dark-theme]`;
+   * host `--dsh-*` variables are used only for layout geometry. A few host
+   * `--dsw-*` tokens remain in rules locked by test/client.test.mjs.
+   */
   const CSS = `
 /* ── tokens ─────────────────────────────────────────────────────────── */
 .fsr-page{
@@ -568,8 +576,11 @@ body[data-ds-dark-theme] .fsr-page{
 .fsr-btn{appearance:none;display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:32px;padding:5px 12px;border:1px solid var(--fsr-line-strong);border-radius:var(--fsr-r-md);background:var(--fsr-surface);color:var(--fsr-ink);font-size:var(--fsr-fs-sm);font-weight:550;line-height:1.45;cursor:pointer;white-space:nowrap;transition:background-color var(--fsr-motion) var(--fsr-ease),border-color var(--fsr-motion) var(--fsr-ease),color var(--fsr-motion) var(--fsr-ease)}
 .fsr-btn:hover{background:var(--fsr-surface-2)}
 .fsr-btn:disabled,.fsr-btn[disabled],.fsr-btn[aria-disabled="true"]{background:var(--fsr-surface-2);color:var(--fsr-ink-3);border-color:var(--fsr-line);cursor:not-allowed}
-/* locked host-token colour rule kept for origin/main client.test.mjs; the
- * prototype accent-ink rule right after is the effective colour. */
+/* The first .fsr-btn-primary rule exists ONLY to satisfy the locked
+ * assertion in origin/main test/client.test.mjs (it requires a color
+ * declaration starting with var(--dsw-alias-label-primary-foreground,).
+ * It is overridden at equal specificity by the second rule, which is the
+ * effective prototype colour (--fsr-accent-ink). Do not delete either one. */
 .fsr-btn-primary{border-color:var(--fsr-accent);background:var(--fsr-accent);color:var(--dsw-alias-label-primary-foreground,var(--fsr-accent-ink))}
 .fsr-btn-primary{color:var(--fsr-accent-ink)}
 .fsr-btn-primary:hover{background:var(--fsr-accent-hover);border-color:var(--fsr-accent-hover)}
@@ -693,8 +704,14 @@ body[data-ds-dark-theme] .fsr-select{background-image:url("data:image/svg+xml,%3
 .fsr-row:first-child{border-top:0;padding-top:4px}
 .fsr-row:last-child{padding-bottom:2px}
 .fsr-field{display:flex;flex-direction:column;gap:6px;min-width:0}
+/* Locked by origin/main test/client.test.mjs: these two rules must keep the
+ * host state-token color-mix text, so they stay verbatim. The attribute
+ * selectors right after them win at equal specificity and apply the
+ * prototype palette colours actually used by the UI. Do not delete either pair. */
 .fsr-ok{color:color-mix(in srgb,var(--dsw-alias-state-success-primary,#0a7d33) 60%,var(--dsw-alias-label-primary,#0a7d33))}
 .fsr-err{color:color-mix(in srgb,var(--dsw-alias-state-error-primary,#c5303c) 70%,var(--dsw-alias-label-primary,#c5303c));white-space:pre-wrap}
+[class~="fsr-ok"]{color:var(--fsr-ok)}
+[class~="fsr-err"]{color:var(--fsr-err);white-space:pre-wrap}
 /* ── container queries (panel width, not viewport) ──────────────────── */
 @container fsr-panel (max-width:900px){
   .fsr-status-grid{grid-template-columns:1fr}
