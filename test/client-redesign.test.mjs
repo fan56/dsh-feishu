@@ -836,9 +836,8 @@ test('redesign: host theme tokens win over element resets and no hardcoded accen
     }
   }
   assert.deepEqual(offenders, [], `element resets must be wrapped in :where(): ${offenders.join(' | ')}`)
-  assert.match(css, /\.fsr-btn-primary\{[^}]*color:var\(--dsw-alias-label-primary-foreground,/, 'primary button text uses the host foreground token')
-  assert.equal(source.includes('#0C5B66'), false, 'no hardcoded light accent')
-  assert.equal(source.includes('#74C7D0'), false, 'no hardcoded dark accent')
-  assert.equal(source.includes('--fsr-accent'), false, 'no local accent variables left in controls')
+  assert.match(css, /\.fsr-btn-primary\{color:var\(--fsr-accent-ink\)\}/, 'primary button text uses the prototype accent ink')
+  assert.equal(css.includes('.fsr-btn-primary{color:inherit'), false, 'primary button text is never inherit')
   assert.ok(css.includes('.fsr-page :where(button,input,select,textarea){font:inherit;color:inherit}'), 'reset is :where()-wrapped')
+  assert.ok(css.includes('--fsr-accent:#0C5B66') && css.includes('--fsr-accent:#74C7D0'), 'prototype light and dark accents are present')
 })

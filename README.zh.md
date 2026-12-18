@@ -302,7 +302,7 @@ Plugins 页里的配置行入口保留，渲染的是同一个页面。页面按
 - **应用凭据**：写入凭据服务（不落配置文件）。旧的明文 `appId` / `appSecret` 只读区块已移除，
   明文凭据仅保留给本地测试 / 配置参考。
 
-页面主题跟随宿主明暗（`--dsw-*` 主题 token 与 `body[data-ds-dark-theme]`），不自行切换主题。
+页面跟随宿主明暗模式（`body[data-ds-dark-theme]`），使用面板自带的 light / dark 配色，不取宿主主题色。
 只有 `navbarEntry: hide` 才会隐藏侧栏入口。
 
 ## ⚙️ 配置参考（`config:` 块）

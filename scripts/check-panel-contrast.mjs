@@ -87,10 +87,10 @@ for (const file of reactChunks) fs.copyFileSync(path.join(reactLib, file), path.
 fs.copyFileSync(built, path.join(temp, 'assets', 'plugin-client.js'))
 
 const FONT_EXPECT = {
-  'tab-unselected': { fontSize: '13px', fontWeight: '500' },
-  'tab-selected': { fontSize: '13px', fontWeight: '600' },
+  'tab-unselected': { fontSize: '13px', fontWeight: '550' },
+  'tab-selected': { fontSize: '13px', fontWeight: '650' },
   input: { fontSize: '13px' },
-  textarea: { fontSize: '13px' },
+  textarea: { fontSize: '12px' },
 }
 
 const TARGETS = [

@@ -330,8 +330,7 @@ is kept and renders the same page. The page is organized into four tabs:
   plaintext `appId` / `appSecret` read-only section is removed; plaintext credentials remain
   for local tests and config reference only.
 
-The page follows the host's light/dark theme (`--dsw-*` theme tokens and
-`body[data-ds-dark-theme]`) and does not switch themes on its own.
+The page follows the host's light/dark mode (`body[data-ds-dark-theme]`) using the panel's own approved light/dark palette instead of host theme colours.
 The sidebar entry is hidden only by `navbarEntry: hide`.
 
 ## ⚙️ Configuration (`config:` block)
