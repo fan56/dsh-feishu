@@ -86,7 +86,6 @@ void (function feishuPanel() {
     checkUpdate: '检查更新',
     checking: '检查中…',
     upToDate: '已是最新',
-    updateAvailable: '有新版本',
     upgrade: '升级',
     upgradeConfirm: '确认升级',
     upgradeCancel: '取消',
@@ -160,7 +159,6 @@ void (function feishuPanel() {
     credUnavailable: '暂时无法读取应用凭据。请重启 dsh 后再试；如仍失败，请检查凭据服务是否已启用。',
     credReadOnly: '凭据服务不可写，当前仅可查看状态。',
     // ── config ─────────────────────────────────────────────────────────
-    sectionConfig: '配置',
     groupVolatile: '运行参数（改完即生效，无需重启）',
     groupIdentity: '身份与接入（写入后会重连机器人）',
     groupReadOnly: '明文凭据（只读）',
@@ -168,7 +166,6 @@ void (function feishuPanel() {
     identityUnavailable: '宿主未提供 connection.rpc，身份配置不可写。',
     readonlyWarning: '明文凭据只用于本地测试；请改用下方「应用凭据」写入凭据服务，本页不提供修改。',
     readonlyValue: '（已设置，本页不显示明文）',
-    readonlyUnset: '（未设置）',
     reconnectBadge: '会重连机器人',
     operatorsHint: '每行一个 open_id；保存时去除首尾空格并丢弃空行。',
     operatorsSave: '保存名单',
@@ -277,7 +274,6 @@ void (function feishuPanel() {
     checkUpdate: 'Check for updates',
     checking: 'Checking…',
     upToDate: 'Up to date',
-    updateAvailable: 'Update available',
     upgrade: 'Upgrade',
     upgradeConfirm: 'Confirm upgrade',
     upgradeCancel: 'Cancel',
@@ -351,7 +347,6 @@ void (function feishuPanel() {
     credUnavailable: 'App credentials cannot be read right now. Restart dsh and try again; if it still fails, check that the credential service is enabled.',
     credReadOnly: 'The credential service is read-only; you can only view status here.',
     // ── config ─────────────────────────────────────────────────────────
-    sectionConfig: 'Configuration',
     groupVolatile: 'Tunables (hot-applied, no restart)',
     groupIdentity: 'Identity and access (the bot reconnects on write)',
     groupReadOnly: 'Plaintext credentials (read-only)',
@@ -359,7 +354,6 @@ void (function feishuPanel() {
     identityUnavailable: 'The host serves no connection.rpc, so identity settings are not writable.',
     readonlyWarning: 'Plaintext credentials are for local tests only; write them through App credentials below. This page never edits them.',
     readonlyValue: '(set — never shown in plaintext here)',
-    readonlyUnset: '(not set)',
     reconnectBadge: 'bot reconnects',
     operatorsHint: 'One open_id per line; lines are trimmed and empty lines dropped on save.',
     operatorsSave: 'Save list',
@@ -574,7 +568,6 @@ html[data-platform='darwin'] .fsr-page-standalone .fsr-topbar{padding-top:var(--
 .fsr-badge-ok{background:var(--fsr-ok-bg);color:var(--fsr-ok);border-color:transparent}
 .fsr-badge-warn{background:var(--fsr-warn-bg);color:var(--fsr-warn);border-color:transparent}
 .fsr-badge-danger{background:var(--fsr-err-bg);color:var(--fsr-err);border-color:transparent}
-.fsr-label .fsr-badge{margin-left:8px}
 .fsr-state{display:inline-flex;align-items:center;gap:6px;font-size:var(--fsr-fs-sm);font-weight:600}
 .fsr-state .fsr-dot{width:8px;height:8px;border-radius:50%;background:currentColor;flex:none}
 .fsr-state-ok{color:var(--fsr-ok)}
@@ -587,7 +580,6 @@ html[data-platform='darwin'] .fsr-page-standalone .fsr-topbar{padding-top:var(--
 .fsr-notice-danger{background:var(--fsr-err-bg);border-color:transparent;color:var(--fsr-err)}
 /* ── cards ──────────────────────────────────────────────────────────── */
 .fsr-card{background:var(--fsr-surface);border:1px solid var(--fsr-line);border-radius:var(--fsr-r-lg);padding:16px;min-width:0}
-.fsr-card-dashed{border-style:dashed;border-color:var(--fsr-line-strong)}
 .fsr-card-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px 12px;margin-bottom:12px}
 .fsr-card-title{font-size:var(--fsr-fs-lg);font-weight:650;line-height:1.4;letter-spacing:.02em}
 .fsr-card-tools{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
@@ -599,8 +591,6 @@ html[data-platform='darwin'] .fsr-page-standalone .fsr-topbar{padding-top:var(--
 /* ── status tab ─────────────────────────────────────────────────────── */
 .fsr-status-top{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 12px;margin-bottom:12px}
 .fsr-status-toolbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-.fsr-status-head{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-bottom:12px}
-.fsr-status-source{font-size:var(--fsr-fs-xs);color:var(--fsr-ink-3)}
 .fsr-metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin-bottom:16px}
 .fsr-metric{background:var(--fsr-surface);border:1px solid var(--fsr-line);border-radius:var(--fsr-r-lg);padding:12px 14px;min-width:0}
 .fsr-metric-label{font-size:var(--fsr-fs-xs);color:var(--fsr-ink-3);letter-spacing:.04em;margin-bottom:4px}
@@ -615,8 +605,6 @@ html[data-platform='darwin'] .fsr-page-standalone .fsr-topbar{padding-top:var(--
 .fsr-kv-row:last-child{padding-bottom:0}
 .fsr-kv dt{color:var(--fsr-ink-2);font-size:var(--fsr-fs-sm)}
 .fsr-kv dd{font-size:var(--fsr-fs-sm);min-width:0;overflow-wrap:anywhere}
-.fsr-subblock{margin-top:16px;padding-top:14px;border-top:1px solid var(--fsr-line)}
-.fsr-subblock-title{font-size:var(--fsr-fs-sm);font-weight:650;letter-spacing:.04em;color:var(--fsr-ink-2);margin-bottom:8px}
 .fsr-action-bar{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:10px}
 .fsr-action-notice{margin-top:8px;font-size:var(--fsr-fs-sm);font-weight:550}
 .fsr-stat-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin-bottom:12px}
