@@ -1626,14 +1626,20 @@ body[data-ds-dark-theme] .fsr-select{background-image:url("data:image/svg+xml,%3
               small: true,
               softDisabled: busy,
               'data-fsr-focus': 'upgrade-confirm',
-              onClick: () => { if (busy) return; setConfirming(false); runWithFocus(upgrade.run()) },
+              onClick: () => {
+                if (busy) return
+                const pending = upgrade.run()
+                if (pending !== undefined && pending !== null && typeof pending.then === 'function') {
+                  pending.then(() => { setConfirming(false); focus(['check']) })
+                }
+              },
             }, t('upgradeConfirm')))
             buttons.push(h(Btn, {
               key: 'cancel',
               small: true,
               softDisabled: busy,
               'data-fsr-focus': 'upgrade-cancel',
-              onClick: () => { if (busy) return; setConfirming(false); focus(['upgrade', 'check']) },
+              onClick: () => { if (busy) return; setConfirming(false); focus(['check']) },
             }, t('upgradeCancel')))
             buttons.push(h('span', { key: 'hint', className: 'fsr-hint' }, t('confirmHint')))
           } else if (upgrade.updateAvailable === true && typeof upgrade.latest === 'string' && upgrade.phase === 'checked') {

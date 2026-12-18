@@ -760,3 +760,51 @@ test('redesign: degraded and malformed status renders unknown values without pla
   assert.equal(malText.includes(translatorOf(malformed.ctx)('sectionUnavailable')), false, 'normalizeStatus null must not blank the page')
   assert.ok(malText.includes('未知'))
 })
+
+test('redesign: upgrade confirm keeps the confirm button mounted and focused while busy', async () => {
+  const document = fakeDocument()
+  const { tree, renderDoc, ctx } = await mount({ document })
+  let current = tree
+  const button = (key) => collect(current, (node) => node.type === 'button' && node.props['data-fsr-focus'] === key)[0]
+  button('upgrade').props.onClick()
+  current = renderDoc()
+  assert.ok(button('upgrade-confirm'), 'confirm button appears after clicking upgrade')
+  let runCalls = 0
+  let resolveRun
+  const original = ctx.connection.rpc.call
+  ctx.connection.rpc.call = (api, method, payload) => {
+    if (method === 'feishu/upgrade' && payload?.action === 'run') {
+      runCalls += 1
+      return new Promise((resolve) => { resolveRun = () => resolve({ ok: true, value: { version: payload.target } }) })
+    }
+    return original(api, method, payload)
+  }
+  button('upgrade-confirm').props.onClick()
+  current = renderDoc()
+  const busyConfirm = button('upgrade-confirm')
+  assert.ok(busyConfirm, 'confirm button stays mounted while upgrading')
+  assert.notEqual(busyConfirm.props.disabled, true, 'busy confirm does not use native disabled')
+  assert.equal(busyConfirm.props['aria-disabled'], 'true')
+  assert.equal(document.activeElement, 'upgrade-confirm', 'focus remains on the busy confirm button')
+  resolveRun()
+  await settle()
+  current = renderDoc()
+  assert.equal(runCalls, 1, 'confirm calls upgrade run once')
+  assert.equal(document.activeElement, 'check', 'focus returns to the check control after completion')
+})
+
+test('redesign: cancelling the upgrade confirmation calls no rpc and returns focus to check', async () => {
+  const document = fakeDocument()
+  const { tree, renderDoc, ctx } = await mount({ document })
+  let current = tree
+  const button = (key) => collect(current, (node) => node.type === 'button' && node.props['data-fsr-focus'] === key)[0]
+  button('upgrade').props.onClick()
+  current = renderDoc()
+  assert.ok(button('upgrade-cancel'))
+  button('upgrade-cancel').props.onClick()
+  current = renderDoc()
+  const runs = ctx.recorded.rpc.filter(([, method, payload]) => method === 'feishu/upgrade' && payload?.action === 'run')
+  assert.equal(runs.length, 0, 'cancel never calls upgrade run')
+  assert.equal(collect(current, (node) => node.type === 'button' && node.props['data-fsr-focus'] === 'upgrade-cancel').length, 0)
+  assert.equal(document.activeElement, 'check')
+})
