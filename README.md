@@ -315,19 +315,23 @@ Known tradeoffs:
 
 The plugin contributes a **standalone settings page to the left navigation bar, at the
 same level as Plugins** (entry 「飞书机器人」 / "Feishu Bot"). The Plugins-page row entry
-is kept and renders the same page. On it:
+is kept and renders the same page. The page is organized into four tabs:
 
-- **every configuration key is editable**, and every key carries a one-line explanation.
-  The ten hot-applied keys take effect immediately; `mode`, `domain`, `stateScope`,
-  `operators`, `appIdRef` and `appSecretRef` are written to the profile config and
-  reconnect the bot (badged 「会重连机器人」). The plaintext `appId` / `appSecret` keys
-  are read-only — write credentials in the 「应用凭据」 section instead;
-- the header shows the **current version and the latest version**, with 「检查更新」 and
+- **Status**: four metric cards at the top (long connection, `armed`, `configured`, bound
+  session), followed by connection, runtime, version, actions, operators and app-credential
+  cards. The status area has a single "last updated + refresh" control and never polls. The
+  version card shows the **current version and the latest version**, with 「检查更新」 and
   a two-click 「升级」 that pins the newer version inside the profile directory and asks
   you to restart dsh afterwards;
-- the **connection card** shows the Lark long-connection state, reconnect attempts, the
-  last error, and the bound session.
+- **Tunables**: the 12 hot-applied keys, each with a one-line explanation;
+- **Identity and access**: `mode`, `domain`, `stateScope`, `operators`, `appIdRef` and
+  `appSecretRef`, written to the profile config, reconnecting the bot (badged 「会重连机器人」);
+- **App credentials**: written to the credential service, never a config file. The old
+  plaintext `appId` / `appSecret` read-only section is removed; plaintext credentials remain
+  for local tests and config reference only.
 
+The page follows the host's light/dark theme (`--dsw-*` theme tokens and
+`body[data-ds-dark-theme]`) and does not switch themes on its own.
 The sidebar entry is hidden only by `navbarEntry: hide`.
 
 ## ⚙️ Configuration (`config:` block)

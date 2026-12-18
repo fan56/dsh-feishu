@@ -290,16 +290,19 @@ dsh plugin --profile <name> remove @aiwayds/dsh-feishu
 ### 配置页（desktop 与 web）
 
 插件在**左侧导航栏注册一个独立配置页，与 Plugins 同级**（入口「飞书机器人」）；
-Plugins 页里的配置行入口保留，渲染的是同一个页面。页面上：
+Plugins 页里的配置行入口保留，渲染的是同一个页面。页面按四个标签页组织：
 
-- **每个配置键都能改**，且每个键都带一句解释。十个运行参数改完即生效；
-  `mode`、`domain`、`stateScope`、`operators`、`appIdRef`、`appSecretRef`
-  写入 profile 配置并重连机器人（带「会重连机器人」标记）；明文 `appId` /
-  `appSecret` 键只读——凭据请在「应用凭据」区块写入凭据服务；
-- 页头显示**当前版本与最新版本**，带「检查更新」与二次确认的「升级」按钮：升级会在
-  profile 目录内精确 pin 到新版本，完成后提示重启 dsh；
-- **连接状态**卡片显示飞书长连接状态、重连次数、最近错误与绑定会话。
+- **状态**：顶部四张指标卡（长连接、`armed`、`configured`、绑定会话），下方是连接状态、
+  运行状态、版本、动作、管理员名单与应用凭据运行态卡片；状态区只有一个「上次更新 + 刷新」，
+  不轮询。版本卡显示**当前版本与最新版本**，带「检查更新」与二次确认的「升级」按钮：
+  升级会在 profile 目录内精确 pin 到新版本，完成后提示重启 dsh；
+- **运行参数**：12 个改完即生效（hot-applied）的 key，每个都带一句解释；
+- **身份与接入**：`mode`、`domain`、`stateScope`、`operators`、`appIdRef`、`appSecretRef`，
+  写入 profile 配置并重连机器人（带「会重连机器人」标记）；
+- **应用凭据**：写入凭据服务（不落配置文件）。旧的明文 `appId` / `appSecret` 只读区块已移除，
+  明文凭据仅保留给本地测试 / 配置参考。
 
+页面主题跟随宿主明暗（`--dsw-*` 主题 token 与 `body[data-ds-dark-theme]`），不自行切换主题。
 只有 `navbarEntry: hide` 才会隐藏侧栏入口。
 
 ## ⚙️ 配置参考（`config:` 块）

@@ -3,6 +3,16 @@
 All notable changes to dsh-feishu are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.28.0] - 2026-12-18
+
+### Changed
+- **The Feishu settings page is redesigned into four tabs — Status / Tunables / Identity and access / App credentials (方案 B 「斯堪的纳维亚冷调」 Scandi Cool).** All four panels stay mounted with the inactive ones `hidden`, so in-progress drafts survive tab switches and every switch control remains in the tree. Status splits into four metric cards (long connection, `armed`, `configured`, bound session) over separate connection, runtime, version, actions, operators and app-credential cards, with a single 「上次更新 + 刷新」 control and no polling; the version card is independent and the version chip is clickable to re-check. The page re-maps its semantic colours onto the host `--dsw-*` tokens (with `color-mix` status colours), uses a local accent pair switched through `body[data-ds-dark-theme]`, so **light/dark follows the host theme**; layout uses container queries on the panel and tab-bar widths with an `@supports` fallback, and the macOS top clearance reads `--dsh-frame-top-clearance` only on darwin. On the Plugins row path the duplicate page title block is hidden via `data-fsr-host="row"`. Writes keep their existing semantics (hot-applied volatile keys, identity writes via `config/write`, inline confirmation for destructive actions); focus is restored after refresh/retry/confirmations/save/clear, failed writes roll back the draft without setting `aria-invalid`, and only local format errors mark the field invalid.
+- **The plaintext read-only `appId` / `appSecret` section is removed from the page (product decision).** Its label and explanation entries stay in both dictionaries to preserve the 20-key dictionary contract; writing credentials stays in the App credentials tab.
+- **Chinese and English copy gains 20 new keys** for the tab labels, section titles, empty/error states, metric labels, update-status row and credential-service hints; the two dictionaries remain key-for-key symmetric.
+
+### Tests
+- 851 unit tests pass, 0 fail; clean typecheck and build. New file `test/client-redesign.test.mjs` adds 14 tests (existing `test/client.test.mjs` assertions untouched): tab structure and aria wiring, field ownership, plaintext read-only absence, tab click/keyboard and draft retention, host-path markers and row title hiding, stylesheet hygiene, colour-literal fence, dictionary alignment/bare-key check, empty/stale/no-rpc status modes, single mount upgrade check plus chip re-check, card split and single refresh control, focus restoration after confirmation, and validation / failed-write rollback without `aria-invalid`.
+
 ## [0.27.3] - 2026-12-18
 
 ### Fixed
