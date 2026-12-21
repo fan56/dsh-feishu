@@ -1,6 +1,7 @@
 {
   "meta": {
     "title": "dsh-feishu",
-    "description": "Drive an existing dsh session from Feishu/Lark: round cards, interactive resume, ask-user cards, steering via an outbound-only WebSocket bot."
+    "description": "Drive a dsh session from Feishu/Lark: live cards, ask cards, steering.",
+    "detail": "detail/DETAIL.md"
   }
 }
