@@ -1,7 +1,16 @@
-<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" xmlns="http://www.w3.org/2000/svg">
-  <path d="M16 7h.01"/>
-  <path d="M3.4 18H12a8 8 0 0 0 8-8V7a4 4 0 0 0-7.28-2.3L2 20"/>
-  <path d="m20 7 2 .5-2 .5"/>
-  <path d="M10 18v3M14 17.75V21"/>
-  <path d="M7 18a6 6 0 0 0 3.84-10.61"/>
+<svg width="36" height="36" viewBox="0 0 36 36" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="feishu-body" x1="7" y1="8" x2="29" y2="28" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#3AE3C8" />
+      <stop offset="1" stop-color="#2A7BFF" />
+    </linearGradient>
+    <linearGradient id="feishu-wing" x1="10" y1="13" x2="22" y2="25" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#7AF3E2" />
+      <stop offset="1" stop-color="#48B3FF" />
+    </linearGradient>
+  </defs>
+  <path d="M27.8 11.2L31 12.1L27.8 13.1V15C27.8 21.8 22.3 27.2 15.5 27.2H7.2L18.4 9.1C20.2 6.4 24.4 6.5 26.6 8.8C27.4 9.5 27.8 10.3 27.8 11.2Z" fill="url(#feishu-body)" />
+  <path d="M11.6 25.2C16.2 24.8 19.6 21 19.6 16.4C19.6 15.1 19.3 13.8 18.8 12.7L11.6 25.2Z" fill="url(#feishu-wing)" fill-opacity="0.9" />
+  <circle cx="23.2" cy="11.8" r="1.4" fill="#FFFFFF" />
+  <path d="M15 27.2V30.5M20 26.8V30.5" stroke="#2A7BFF" stroke-width="2.2" stroke-linecap="round" />
 </svg>
