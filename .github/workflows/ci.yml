@@ -47,7 +47,7 @@ jobs:
           # host the source is adapted to:
           #   - peerDependencies `>=0.3.0-rc.1 <0.4.0` is a compatibility RANGE,
           #     not a claim that every version in it was verified;
-          #   - devDependencies pins dsh-skill@0.3.0-rc.1: the typecheck baseline
+          #   - devDependencies pins dsh-skill@0.3.0-rc.2: the typecheck baseline
           #     for the adapted source.
           # The 0.25.0 source was adapted to the 0.3.0-rc.1 type surface in the
           # SAME PR as this bump (module augmentation moved to
@@ -60,7 +60,7 @@ jobs:
           # the rule since: bump SUPPORTED ONLY in the same PR that adapts the
           # source — a pin moved ahead of the code re-redds CI by design (that
           # red means "adapt first").
-          SUPPORTED='0.3.0-rc.2'
+          SUPPORTED='0.3.0-rc.4'
           DSH_VERSION="$SUPPORTED"
           # The install goes into a scratch prefix as the publish wave's OWN
           # closure: every @deepseek-ai/* range the resolved version declares
@@ -105,14 +105,14 @@ jobs:
         run: node scripts/link-dsh-closure.mjs
 
       # HOST_CLOSURE_ASSERT (oldfox round 3 A/D, round 4 C): fail-closed closure gate before any build/check/test.
-      - name: Assert rc.2 host closure
+      - name: Assert rc.4 host closure
         shell: bash
         run: |
           set -euo pipefail
           echo "DSH_CLOSURE_DIR=${DSH_CLOSURE_DIR:?missing DSH_CLOSURE_DIR from pinned host install}"
           node - "$DSH_CLOSURE_DIR" <<'NODE'
           const fs = require('node:fs'), path = require('node:path')
-          const expected = '0.3.0-rc.2'
+          const expected = '0.3.0-rc.4'
           const hostDir = process.argv[2]
           const hostPkg = path.join(hostDir, 'dsh', 'package.json')
           const hostVer = fs.existsSync(hostPkg) ? JSON.parse(fs.readFileSync(hostPkg, 'utf8')).version : '<missing>'
