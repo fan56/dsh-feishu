@@ -93,6 +93,9 @@ export async function readPersistedSession(
   return await persistence.inspect(id)
 }
 
+/** Runtime status shown in the `/resume` picker's 2nd column. */
+export type ResumeSessionStatus = 'running' | 'idle'
+
 /** One table row shown to the operator (preview/lastTime enrich during build). */
 export interface ResumeRow {
   /** Assigned last (contiguous from 1) — scratch filtering reorders rows. */
@@ -104,8 +107,18 @@ export interface ResumeRow {
   readonly createdAt: number
   /** Last update time, epoch ms (jsonl log mtime; else the inspect event tail; undefined when both unavailable). */
   lastTime: number | undefined
-  /** First-prompt preview (or fallback label). */
+  /** Latest session title (`session/title`), else first-prompt preview (or fallback label). */
   preview: string
+  /** Active/running state (optional for backward compatibility with older stored pickers). */
+  status?: ResumeSessionStatus
+}
+
+/** Optional live-runtime inputs for {@link buildResumeRows}. */
+export interface BuildResumeOptions {
+  /** Session ids currently running a turn (sorted to top, marked 'running', never dropped as scratch). */
+  readonly runningIds?: ReadonlySet<string>
+  /** Optional in-process live events lookup (avoids stale unflushed disk reads for live sessions). */
+  readonly liveEventsOf?: (sessionId: string) => readonly SessionEvent[] | undefined
 }
 
 /** Rows shown per `/resume` (design: take the most recent 10). */
@@ -135,8 +148,8 @@ export function sessionLogRoot(): string {
  * Physical log file names the jsonl backend writes, current generation
  * first: the artifact name carries the format version since the V3 format
  * (`session.v3.jsonl[.zstd]`), legacy sessions keep `session.jsonl[.zstd]`.
- * The walk breaks on the first existing name, so the order IS the
- * precedence (current generation, compressed over raw).
+ * {@link loadSessionLastUpdates} stats every existing name and keeps the
+ * newest `mtimeMs` so a sibling compressed/raw copy never hides recent writes.
  */
 const LOG_FILE_NAMES = ['session.v3.jsonl.zstd', 'session.v3.jsonl', 'session.jsonl.zstd', 'session.jsonl'] as const
 
@@ -169,15 +182,16 @@ export async function loadSessionLastUpdates(root: string = sessionLogRoot()): P
       continue
     }
     for (const dir of sessionDirs) {
+      let newestMtime = updates.get(dir) ?? 0
       for (const name of LOG_FILE_NAMES) {
         try {
           const info = await stat(join(root, project, dir, name))
-          if (info.mtimeMs > 0) updates.set(dir, info.mtimeMs)
-          break
+          if (info.mtimeMs > newestMtime) newestMtime = info.mtimeMs
         } catch {
           // Not this suffix — try the next one.
         }
       }
+      if (newestMtime > 0) updates.set(dir, newestMtime)
     }
   }
   return updates
@@ -197,11 +211,32 @@ export function isResumableSessionHeader(header: SessionHeader): boolean {
 }
 
 /**
- * The session's "first sentence": the first direct human prompt, falling back
- * to the first non-injected user-role text, then the first assistant message
- * (same ladder as the TUI picker, minus the TUI imports).
+ * Latest session title from `session/title` events (mirrors
+ * `@deepseek-ai/dsh-session-title`'s `foldSessionTitle()` so `/resume` and the
+ * Web UI sidebar display the same session name).
+ */
+export function titleOfEvents(events: readonly SessionEvent[]): string | undefined {
+  for (let i = events.length - 1; i >= 0; i -= 1) {
+    const event = events[i]!
+    if ((event.type as string) !== 'session/title') continue
+    const title = (event.data as { title?: unknown } | undefined)?.title
+    if (typeof title === 'string') {
+      const trimmed = title.trim()
+      if (trimmed !== '') return trimmed
+    }
+  }
+  return undefined
+}
+
+/**
+ * The session's display label: the latest `session/title` event when present
+ * (matching the Web UI sidebar), else the first direct human prompt, falling
+ * back to the first non-injected user-role text, then the first assistant
+ * message (same ladder as the TUI picker, minus the TUI imports).
  */
 export function previewOfEvents(events: readonly SessionEvent[]): string | undefined {
+  const title = titleOfEvents(events)
+  if (title !== undefined) return title
   let fallbackUser: string | undefined
   let fallbackAssistant: string | undefined
   for (const event of events) {
@@ -227,22 +262,29 @@ export function previewOfEvents(events: readonly SessionEvent[]): string | undef
  * caller phrases the error), per-row inspect failures degrade to a fallback
  * preview and an absent lastTime.
  *
- * Ordering follows the TUI picker: `lastUpdates[id] ?? createdAt`, newest
- * first, ties broken by `createdAt` then id (deterministic). The map comes
- * from {@link loadSessionLastUpdates} (jsonl mtimes — a cheap stat walk, no
- * log reads); passing an empty/undefined map keeps the createdAt ordering.
- * Sorting and truncation happen BEFORE the inspect enrichment, so the index
- * contract below is assigned on the final order.
+ * Ordering puts active/running sessions (`options.runningIds`) first, then
+ * follows the TUI picker: `lastUpdates[id] ?? createdAt`, newest first, ties
+ * broken by `createdAt` then id (deterministic). The map comes from
+ * {@link loadSessionLastUpdates} (jsonl mtimes — a cheap stat walk, no log
+ * reads); passing an empty/undefined map keeps the createdAt ordering. Sorting
+ * and truncation happen BEFORE the inspect enrichment, so running sessions
+ * older than the top `limit` still surface and the index contract below is
+ * assigned on the final order.
  */
 export async function buildResumeRows(
   persistence: SessionPersistenceLike,
   lastUpdates?: ReadonlyMap<string, number>,
   limit = RESUME_ROW_LIMIT,
   concurrency = RESUME_CONCURRENCY,
+  options?: BuildResumeOptions,
 ): Promise<ResumeRow[]> {
+  const runningIds = options?.runningIds
   const headers = (await persistence.list()).map(headerOf)
   const candidates = headers.filter(isResumableSessionHeader)
   candidates.sort((a, b) => {
+    const aRunning = runningIds?.has(String(a.id)) ? 1 : 0
+    const bRunning = runningIds?.has(String(b.id)) ? 1 : 0
+    if (bRunning !== aRunning) return bRunning - aRunning
     const at = lastUpdates?.get(String(a.id)) ?? a.createdAt
     const bt = lastUpdates?.get(String(b.id)) ?? b.createdAt
     if (bt !== at) return bt - at
@@ -254,15 +296,21 @@ export async function buildResumeRows(
   const scratch = new Set<string>()
   const enrich = async (row: ResumeRow): Promise<void> => {
     try {
-      const { events } = await readPersistedSession(persistence, SessionId(row.sessionId))
+      const liveEvents = options?.liveEventsOf?.(row.sessionId)
+      const events = liveEvents !== undefined && liveEvents.length > 0
+        ? liveEvents
+        : (await readPersistedSession(persistence, SessionId(row.sessionId))).events
       const preview = previewOfEvents(events)
       if (preview === undefined) {
-        // Inspected fine but no conversational message ever landed here —
-        // the startup-resume scratch shape. Drop it from the picker.
-        scratch.add(row.sessionId)
-        return
+        // Running sessions may not have a flushed conversational message yet —
+        // never hide an active session behind the scratch filter.
+        if (row.status !== 'running') {
+          scratch.add(row.sessionId)
+          return
+        }
+      } else {
+        row.preview = clipLine(preview, PREVIEW_MAX_CHARS)
       }
-      row.preview = clipLine(preview, PREVIEW_MAX_CHARS)
       if (row.lastTime === undefined) {
         const last = events.at(-1)
         if (last !== undefined) row.lastTime = last.time
@@ -278,16 +326,20 @@ export async function buildResumeRows(
   const rows: ResumeRow[] = []
   let position = 0
   while (rows.length < limit && position < candidates.length) {
-    const batch = candidates.slice(position, position + limit - rows.length).map(header => ({
-      index: 0,
-      sessionId: String(header.id),
-      dir: basename(header.cwd ?? '?') || '?',
-      createdAt: header.createdAt,
-      // The mtime IS the last-update time; the inspect tail only fills this
-      // in when the store root was unknown (no mtime available).
-      lastTime: lastUpdates?.get(String(header.id)),
-      preview: '',
-    }))
+    const batch: ResumeRow[] = candidates.slice(position, position + limit - rows.length).map(header => {
+      const sessionId = String(header.id)
+      return {
+        index: 0,
+        sessionId,
+        dir: basename(header.cwd ?? '?') || '?',
+        createdAt: header.createdAt,
+        // The mtime IS the last-update time; the inspect tail only fills this
+        // in when the store root was unknown (no mtime available).
+        lastTime: lastUpdates?.get(sessionId),
+        preview: '',
+        status: runningIds?.has(sessionId) ? 'running' : 'idle',
+      }
+    })
     position += batch.length
     let cursor = 0
     const workers = Array.from({ length: Math.max(1, Math.min(concurrency, batch.length)) }, async () => {

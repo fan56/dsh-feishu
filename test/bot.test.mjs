@@ -341,7 +341,7 @@ test('auto mode: failed table send degrades exactly once to the markdown list', 
   // …the retry ships through the markdown-list channel instead of plain text.
   assert.equal(sent[1].body.elements[0].tag, 'markdown')
   // Rows sort by createdAt desc: bbbb (2000) lands at index 1.
-  assert.match(sent[1].body.elements[0].content, /^1\. \*\*github · \d{2}-\d{2} \d{2}:\d{2}\*\* · bbbbbbbb/)
+  assert.match(sent[1].body.elements[0].content, /^1\. ⚪ 空闲 · \*\*github · \d{2}-\d{2} \d{2}:\d{2}\*\* · bbbbbbbb/)
   assert.match(sent[1].body.elements[0].content, /回复 \/resume N 进入对应会话/)
   // The degrade is observable: one warn names the fallback.
   assert.equal(warnings.filter(w => w.includes('falling back')).length, 1)
@@ -378,6 +378,100 @@ test('forced list mode ships only the markdown list card', async () => {
   const lines = sent[0].body.elements[0].content.split('\n')
   assert.match(lines[0], /^1\. /)
   assert.equal(lines.at(-1), '回复 /resume N 进入对应会话')
+})
+
+test('handleResumeList puts running agents first with status badge and live session/title', async () => {
+  const sent = []
+  const store = { ready: async () => {}, get: () => ({ lastChatId: 'oc_test', displayThink: false }), update: async () => {} }
+  const liveRunningSession = {
+    snapshotEvents: () => [
+      { type: 'user/message', seq: 0, time: 1000, data: { content: [{ type: 'text', text: 'raw prompt' }], source: { kind: 'user' } } },
+      { type: 'session/title', seq: 1, time: 1500, data: { title: 'CS loadtest' } },
+    ],
+  }
+  const bot = new FeishuBot({
+    ctx: {
+      logger: { info() {}, warn() {}, error() {} },
+      get(key) {
+        if (key === 'sessionPersistence') {
+          return {
+            async list() { return [resumeHeader('idle-newer', 9000), resumeHeader('run-older', 1000)] },
+            async inspect(id) {
+              return {
+                meta: {},
+                events: [{ type: 'user/message', seq: 0, time: 1000, data: { content: [{ type: 'text', text: `prompt-${id}` }], source: { kind: 'user' } } }],
+              }
+            },
+          }
+        }
+        if (key === 'agents') {
+          return {
+            list() {
+              return [
+                { id: 'run-older', status: 'running', session: liveRunningSession },
+                { id: 'idle-newer', status: 'idle' },
+              ]
+            },
+          }
+        }
+        if (key === 'sessions') {
+          return {
+            get(id) { return id === 'run-older' ? liveRunningSession : undefined },
+          }
+        }
+        return undefined
+      },
+    },
+    config: { statusIntervalMs: 30000, progressIntervalMs: 60000, bodySegmentChars: 3500, resumeListStyle: 'table' },
+    lark: { async sendCard(_chatId, card) { sent.push(card); return 'm1' } },
+    binder: { isReadOnlyView: () => false },
+    store,
+    allowlist: new Set(),
+    now: () => 100_000,
+  })
+
+  await bot.handleResumeList()
+
+  assert.equal(sent.length, 1)
+  const table = sent[0].body.elements[0]
+  assert.deepEqual(table.columns.map(c => c.display_name), ['#', '状态', '会话', '时间'])
+  assert.equal(table.rows[0].index, 1)
+  assert.equal(table.rows[0].status, '🟢 运行中')
+  assert.equal(table.rows[0].session, 'CS loadtest · github')
+  assert.equal(table.rows[1].index, 2)
+  assert.equal(table.rows[1].status, '⚪ 空闲')
+  assert.equal(table.rows[1].session, 'prompt-idle-newer · github')
+})
+
+test('backfillRoute reads live Session snapshotEvents() on real dsh 0.3 hosts', async () => {
+  const bot = new FeishuBot({
+    ctx: {
+      logger: { info() {}, warn() {}, error() {} },
+      get(key) {
+        if (key !== 'sessions') return undefined
+        return {
+          get(id) {
+            if (id !== 's-snap') return undefined
+            return {
+              snapshotEvents: () => [
+                { type: 'request/header', seq: 1, time: 100, data: { header: { config: { provider: 'deepseek', model: 'deepseek-chat' } } } },
+              ],
+            }
+          },
+        }
+      },
+    },
+    config: { statusIntervalMs: 30000, progressIntervalMs: 60000, bodySegmentChars: 3500 },
+    lark: { async sendCard() { return 'm1' } },
+    binder: { getSessionId: () => 's-snap' },
+    store: { ready: async () => {}, get: () => ({ lastChatId: 'oc_test', displayThink: false }), update: async () => {} },
+    allowlist: new Set(),
+    now: () => 1000,
+  })
+
+  bot.backfillRoute()
+  assert.equal(bot.runState.model, 'deepseek-chat')
+  assert.equal(bot.runState.provider, 'deepseek')
 })
 
 // ------------------------------------------------ child naming backfill --

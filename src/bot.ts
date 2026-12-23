@@ -256,6 +256,20 @@ function cardOperatorOf(data: unknown): string | undefined {
   return typeof operator === 'string' ? operator : undefined
 }
 
+/**
+ * Read in-memory events from a live Session (real dsh 0.3+ hosts expose
+ * `snapshotEvents()`; older hosts and test doubles expose `.events`).
+ */
+function readLiveSessionEvents(session: unknown): readonly SessionEvent[] | undefined {
+  if (session === null || typeof session !== 'object') return undefined
+  const candidate = session as { snapshotEvents?: unknown; events?: unknown }
+  if (typeof candidate.snapshotEvents === 'function') {
+    const events = (candidate.snapshotEvents as () => unknown)()
+    return Array.isArray(events) && events.length > 0 ? events as readonly SessionEvent[] : undefined
+  }
+  return Array.isArray(candidate.events) && candidate.events.length > 0 ? candidate.events as readonly SessionEvent[] : undefined
+}
+
 /** Explicit inputs of the unified ask-claim gate (every read resolved by the caller). */
 export interface AskClaimInput {
   /** Global ask-card silence (/feishu-plugin ask off). */
@@ -923,10 +937,49 @@ export class FeishuBot {
     }
     let rows: ResumeRow[]
     try {
-      // Same last-update ordering as the TUI picker (jsonl mtimes; the walk
-      // is best-effort and never throws — an unknown store root degrades to
-      // createdAt ordering).
-      rows = await buildResumeRows(persistence, await loadSessionLastUpdates())
+      const runningIds = new Set<string>()
+      const liveSessions = new Map<string, unknown>()
+      // Structural read: minimal test contexts may omit `agents` or `sessions`.
+      const agentsService = (
+        (this.ctx as { agents?: { list?(): readonly { id: unknown; status?: unknown; session?: unknown }[] } }).agents
+        ?? this.ctx.get?.('agents')
+      ) as { list?(): readonly { id: unknown; status?: unknown; session?: unknown }[] } | undefined
+      if (typeof agentsService?.list === 'function') {
+        for (const agent of agentsService.list()) {
+          if (agent === null || typeof agent !== 'object') continue
+          const id = String(agent.id)
+          if (agent.status === 'running') runningIds.add(id)
+          if (agent.session !== undefined) liveSessions.set(id, agent.session)
+        }
+      }
+      const boundAgent = this.binder.getAgent?.()
+      if (boundAgent !== undefined) {
+        const boundId = String(boundAgent.id ?? this.binder.getSessionId?.() ?? '')
+        if (boundId !== '' && boundAgent.status === 'running') runningIds.add(boundId)
+        const boundSession = (boundAgent as { session?: unknown }).session
+        if (boundId !== '' && boundSession !== undefined && !liveSessions.has(boundId)) {
+          liveSessions.set(boundId, boundSession)
+        }
+      }
+      if (this.binder.isReadOnlyView() && this.runState.running) {
+        const watchedId = this.binder.getSessionId?.()
+        if (watchedId !== undefined && watchedId !== '') runningIds.add(watchedId)
+      }
+      const sessionsService = this.ctx.get?.('sessions') as { get?(id: string): unknown } | undefined
+      const liveEventsOf = (sessionId: string): readonly SessionEvent[] | undefined => {
+        try {
+          const session = sessionsService?.get?.(sessionId) ?? liveSessions.get(sessionId)
+          return readLiveSessionEvents(session)
+        } catch {
+          return undefined
+        }
+      }
+      // Active/running sessions sort first; ties follow the TUI picker's
+      // last-update ordering (jsonl mtimes; best-effort walk never throws).
+      rows = await buildResumeRows(persistence, await loadSessionLastUpdates(), undefined, undefined, {
+        runningIds,
+        liveEventsOf,
+      })
     } catch (error) {
       this.ctx.logger.warn('dsh-feishu: /resume list failed: %o', error)
       await this.reply('读取会话列表失败，请稍后再试。')
@@ -1318,10 +1371,10 @@ export class FeishuBot {
     let selection: ModelSelection | undefined
     if (previousId !== undefined) {
       const sessions = this.ctx.get('sessions') as
-        | { get(id: string): { events?: unknown[] } | undefined }
+        | { get(id: string): { snapshotEvents?(): readonly SessionEvent[]; events?: unknown[] } | undefined }
         | undefined
-      const events = sessions?.get(previousId)?.events
-      if (Array.isArray(events) && events.length > 0) {
+      const events = readLiveSessionEvents(sessions?.get(previousId))
+      if (events !== undefined) {
         const backfill = backfillRouteFromLog(events as SessionEvent[])
         if (backfill.provider !== undefined && backfill.model !== undefined) {
           selection = {
@@ -2140,12 +2193,12 @@ export class FeishuBot {
     // throws "cannot get property ... without inject" on property access —
     // this bug turned successful binds into failure replies in live use.
     const sessions = this.ctx.get('sessions') as
-      | { get(id: string): { events?: unknown[] } | undefined }
+      | { get(id: string): { snapshotEvents?(): readonly SessionEvent[]; events?: unknown[] } | undefined }
       | undefined
     if (sessions === undefined) return
     try {
-      const events = sessions.get(id)?.events
-      if (!Array.isArray(events) || events.length === 0) return
+      const events = readLiveSessionEvents(sessions.get(id))
+      if (events === undefined) return
       applyRouteBackfill(this.runState, backfillRouteFromLog(events as SessionEvent[]))
       this.routeBackfilledFor = id
     } catch (error) {
@@ -2166,12 +2219,12 @@ export class FeishuBot {
     // throws "cannot get property ... without inject" on property access —
     // this bug turned successful binds into failure replies in live use.
     const sessions = this.ctx.get('sessions') as
-      | { get(id: string): { events?: unknown[] } | undefined }
+      | { get(id: string): { snapshotEvents?(): readonly SessionEvent[]; events?: unknown[] } | undefined }
       | undefined
     if (sessions === undefined) return
     try {
-      const events = sessions.get(childId)?.events
-      if (!Array.isArray(events) || events.length === 0) return
+      const events = readLiveSessionEvents(sessions.get(childId))
+      if (events === undefined) return
       applyChildBackfill(this.runState, childId, backfillFromChildLog(events as SessionEvent[]))
     } catch (error) {
       this.ctx.logger.warn('dsh-feishu: child backfill for %s failed: %o', childId, error)

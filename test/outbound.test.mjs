@@ -185,3 +185,14 @@ test('a file that grew past 30MB between stat and read is rechecked against the 
   assert.deepEqual(fs.calls, ['stat', 'read'])
   assert.deepEqual(gateway.calls, [])
 })
+
+test('an image that grew past 10MB between stat and read degrades to the file channel', async () => {
+  const gateway = fakeGateway()
+  const grown = new Uint8Array(OUTBOUND_IMAGE_MAX_BYTES + 1)
+  grown.set(PNG_BYTES)
+  const fs = fakeFs(PNG_BYTES.length, grown)
+  const result = await sendMediaFile(gateway, fs, 'oc_chat', '/tmp/grew.png')
+  assert.deepEqual(result, { channel: 'file', messageId: 'om_file_1', degradedReason: 'image-over-10mb' })
+  assert.equal(gateway.calls[0][0], 'uploadFile')
+  assert.ok(!gateway.calls.some(c => c[0] === 'uploadImage'))
+})

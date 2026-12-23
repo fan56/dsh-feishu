@@ -553,7 +553,7 @@ function resumeRow(overrides = {}) {
 
 test('resume picker card renders table + text hint + interactive form', () => {
   const rows = [
-    resumeRow({ index: 1, preview: 'first prompt', lastTime: 86_400_000 }),
+    resumeRow({ index: 1, status: 'running', preview: 'first prompt', lastTime: 86_400_000 }),
     resumeRow({ index: 2, dir: 'tmp', createdAt: 3_600_000, preview: 'tmp · zz' }),
   ]
   const card = buildResumePickerCard(rows, 'picker-1', 100_000_000)
@@ -563,12 +563,14 @@ test('resume picker card renders table + text hint + interactive form', () => {
   const table = card.body.elements[0]
   assert.equal(table.tag, 'table')
   assert.equal(table.page_size, 2)
-  assert.deepEqual(table.columns.map(c => c.display_name), ['#', '会话', '时间'])
+  assert.deepEqual(table.columns.map(c => c.display_name), ['#', '状态', '会话', '时间'])
   assert.deepEqual(table.columns.map(c => [c.name, c.data_type]), [
-    ['index', 'number'], ['session', 'text'], ['time', 'text'],
+    ['index', 'number'], ['status', 'text'], ['session', 'text'], ['time', 'text'],
   ])
   assert.equal(table.rows.length, rows.length)
   assert.deepEqual(table.rows.map(r => r.index), [1, 2])
+  // Running renders active badge; absent status degrades cleanly to idle.
+  assert.deepEqual(table.rows.map(r => r.status), ['🟢 运行中', '⚪ 空闲'])
   assert.match(table.rows[0].time, /^\d{2}-\d{2} \d{2}:\d{2}$/)
   assert.equal(typeof table.rows[1].time, 'string')
   assert.equal(card.body.elements[1].tag, 'markdown')
@@ -578,6 +580,8 @@ test('resume picker card renders table + text hint + interactive form', () => {
   const select = form.elements[0]
   assert.equal(select.tag, 'select_static')
   assert.deepEqual(select.options.map(o => o.value), ['1', '2'])
+  assert.match(select.options[0].text.content, /^#1 · 🟢 /)
+  assert.doesNotMatch(select.options[1].text.content, /🟢/)
   const submit = form.elements[1]
   assert.equal(submit.form_action_type, 'submit')
   assert.deepEqual(submit.value, { action: 'dsh_feishu_resume', picker_id: 'picker-1' })
@@ -638,8 +642,8 @@ test('empty session list degrades to a markdown notice without a table', () => {
 
 test('markdown session list renders a GFM ordered list with preview and the hint tail line', () => {
   const rows = [
-    resumeRow({ index: 1, dir: 'github', lastTime: 86_400_000, preview: 'fix the login bug' }),
-    resumeRow({ index: 2, dir: 'tmp', createdAt: 3_600_000, sessionId: 'zz9876543210', preview: 'tmp · zz987654' }),
+    resumeRow({ index: 1, status: 'running', dir: 'github', lastTime: 86_400_000, preview: 'fix the login bug' }),
+    resumeRow({ index: 2, status: 'idle', dir: 'tmp', createdAt: 3_600_000, sessionId: 'zz9876543210', preview: 'tmp · zz987654' }),
     resumeRow({ index: 3, dir: 'tmp', createdAt: 1_800_000, sessionId: 'yy7777777777', preview: '' }),
   ]
   const card = buildSessionListAsMarkdown(rows, 100_000_000)
@@ -648,9 +652,9 @@ test('markdown session list renders a GFM ordered list with preview and the hint
   assert.equal(card.body.elements.length, 1)
   assert.equal(card.body.elements[0].tag, 'markdown')
   const lines = card.body.elements[0].content.split('\n')
-  assert.match(lines[0], /^1\. \*\*github · \d{2}-\d{2} \d{2}:\d{2}\*\* · abcdefgh · fix the login bug$/)
-  assert.match(lines[1], /^2\. \*\*tmp · \d{2}-\d{2} \d{2}:\d{2}\*\* · zz987654$/)
-  assert.match(lines[2], /^3\. \*\*tmp · \d{2}-\d{2} \d{2}:\d{2}\*\* · yy777777$/)
+  assert.match(lines[0], /^1\. 🟢 运行中 · \*\*github · \d{2}-\d{2} \d{2}:\d{2}\*\* · abcdefgh · fix the login bug$/)
+  assert.match(lines[1], /^2\. ⚪ 空闲 · \*\*tmp · \d{2}-\d{2} \d{2}:\d{2}\*\* · zz987654$/)
+  assert.match(lines[2], /^3\. ⚪ 空闲 · \*\*tmp · \d{2}-\d{2} \d{2}:\d{2}\*\* · yy777777$/)
   assert.equal(lines.at(-1), '回复 /resume N 进入对应会话')
 })
 

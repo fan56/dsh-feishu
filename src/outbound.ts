@@ -229,7 +229,9 @@ export async function sendMediaFile(
     )
   }
   const mediaType = sniffOutboundImageMediaType(bytes)
-  if (mediaType !== undefined && size <= OUTBOUND_IMAGE_MAX_BYTES) {
+  // Check both stat size and actual bytes length (TOCTOU: an image that grew
+  // past 10MB between stat and read must degrade to the file channel).
+  if (mediaType !== undefined && Math.max(size, bytes.length) <= OUTBOUND_IMAGE_MAX_BYTES) {
     const imageKey = await gateway.uploadImage(bytes, { mediaType })
     return { channel: 'image', messageId: await gateway.sendImageMessage(chatId, imageKey) }
   }

@@ -844,7 +844,7 @@ export function buildSessionListAsMarkdown(rowsInput: readonly ResumeRow[], now 
     // head; when the preview is the inspect-failed fallback (`dir · short-id`,
     // same exact-prefix rule as {@link sessionCell}) it would only duplicate
     // what the head already shows, so it stays out.
-    const parts = [`${row.index}. **${row.dir} · ${formatWhen(row.lastTime ?? row.createdAt, now)}** · ${row.sessionId.slice(0, 8)}`]
+    const parts = [`${row.index}. ${formatSessionStatus(row.status)} · **${row.dir} · ${formatWhen(row.lastTime ?? row.createdAt, now)}** · ${row.sessionId.slice(0, 8)}`]
     if (row.preview !== '' && !row.preview.startsWith(`${row.dir} ·`)) parts.push(clipLine(row.preview, 32))
     return parts.join(' · ')
   })
@@ -853,6 +853,11 @@ export function buildSessionListAsMarkdown(rowsInput: readonly ResumeRow[], now 
 }
 
 // ---------------------------------------------------------- /resume picker --
+
+/** Display label for the `/resume` picker's status column (2nd column). */
+function formatSessionStatus(status: ResumeRow['status']): string {
+  return status === 'running' ? '🟢 运行中' : '⚪ 空闲'
+}
 
 /**
  * Session-cell text of a picker row: `preview · dir`, skipping the dir when
@@ -915,12 +920,13 @@ export function parseResumeAction(data: unknown): ParsedResumeAction | undefined
 
 /**
  * Build the `/resume` session-picker card (schema 2.0): a native table element
- * (`tag: 'table'`, card JSON 2.0; Feishu client ≥7.20) with three narrow columns
- — `#` for the `/resume N` index, `会话` (`preview · dir`), `时间` — so the
- * list stays readable on a phone. The `时间` column shows each row's
- * last-update time: in mtime mode it IS the sort key (jsonl log mtime); in
- * fallback mode (no mtime map / map miss) it is an event-tail approximation
- * and may diverge from the row's actual sort key (`createdAt`). Rows arrive already truncated by
+ * (`tag: 'table'`, card JSON 2.0; Feishu client ≥7.20) with four narrow columns
+ * — `#` for the `/resume N` index, `状态` (`🟢 运行中` / `⚪ 空闲`),
+ * `会话` (`preview · dir`), `时间` — so active sessions stand out and stay
+ * readable on a phone. The `时间` column shows each row's last-update time:
+ * in mtime mode it IS the sort key (jsonl log mtime); in fallback mode (no
+ * mtime map / map miss) it is an event-tail approximation and may diverge from
+ * the row's actual sort key (`createdAt`). Rows arrive already truncated by
  * {@link buildResumeRows}; an empty list degrades to a plain markdown notice
  * instead of rendering an empty table.
  */
@@ -981,11 +987,13 @@ export function buildResumePickerCard(
     row_height: 'low',
     columns: [
       { name: 'index', display_name: '#', data_type: 'number' },
+      { name: 'status', display_name: '状态', data_type: 'text' },
       { name: 'session', display_name: '会话', data_type: 'text' },
       { name: 'time', display_name: '时间', data_type: 'text' },
     ],
     rows: rows.map(row => ({
       index: row.index,
+      status: formatSessionStatus(row.status),
       session: sessionCell(row),
       time: formatWhen(row.lastTime ?? row.createdAt, now),
     })),
@@ -1005,7 +1013,7 @@ export function buildResumePickerCard(
         options: rows.map(row => ({
           text: {
             tag: 'plain_text',
-            content: clipLine(`#${row.index} · ${sessionCell(row)} · ${formatWhen(row.lastTime ?? row.createdAt, now)}`, 48),
+            content: clipLine(`#${row.index} · ${row.status === 'running' ? '🟢 ' : ''}${sessionCell(row)} · ${formatWhen(row.lastTime ?? row.createdAt, now)}`, 48),
           },
           value: String(row.index),
         })),
