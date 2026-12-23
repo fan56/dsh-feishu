@@ -341,7 +341,7 @@ test('auto mode: failed table send degrades exactly once to the markdown list', 
   // …the retry ships through the markdown-list channel instead of plain text.
   assert.equal(sent[1].body.elements[0].tag, 'markdown')
   // Rows sort by createdAt desc: bbbb (2000) lands at index 1.
-  assert.match(sent[1].body.elements[0].content, /^1\. ⚪ 空闲 · \*\*github · \d{2}-\d{2} \d{2}:\d{2}\*\* · bbbbbbbb/)
+  assert.match(sent[1].body.elements[0].content, /^1\. ⚪ · \*\*github · \d{2}-\d{2} \d{2}:\d{2}\*\* · bbbbbbbb/)
   assert.match(sent[1].body.elements[0].content, /回复 \/resume N 进入对应会话/)
   // The degrade is observable: one warn names the fallback.
   assert.equal(warnings.filter(w => w.includes('falling back')).length, 1)
@@ -436,10 +436,10 @@ test('handleResumeList puts running agents first with status badge and live sess
   const table = sent[0].body.elements[0]
   assert.deepEqual(table.columns.map(c => c.display_name), ['#', '状态', '会话', '时间'])
   assert.equal(table.rows[0].index, 1)
-  assert.equal(table.rows[0].status, '🟢 运行中')
+  assert.equal(table.rows[0].status, '🟢')
   assert.equal(table.rows[0].session, 'CS loadtest · github')
   assert.equal(table.rows[1].index, 2)
-  assert.equal(table.rows[1].status, '⚪ 空闲')
+  assert.equal(table.rows[1].status, '⚪')
   assert.equal(table.rows[1].session, 'prompt-idle-newer · github')
 })
 

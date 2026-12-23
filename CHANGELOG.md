@@ -3,6 +3,14 @@
 All notable changes to dsh-feishu are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.29.1] - 2026-12-23
+
+### Changed
+- **`/resume` status column is now icon-only.** The `状态` column in the `/resume` table card and markdown fallback list renders `🟢` (running) / `⚪` (idle) without text labels (`运行中` / `空闲`), keeping mobile rows compact.
+
+### Tests
+- 866 unit tests pass, 0 fail (`npm test`); clean typecheck (`npm run check`) and build (`npm run build`).
+
 ## [0.29.0] - 2026-12-23
 
 ### Added
