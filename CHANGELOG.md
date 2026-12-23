@@ -3,6 +3,11 @@
 All notable changes to dsh-feishu are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.29.2] - 2026-12-23
+
+### Added
+- **Optional Tier-A `ctx.uiSurface` integration for `dsh-opentui`**: added zero-dependency, secret-free `src/ui-surface.ts` registering status pill `status` and 2-tab panel `overview` (`Bridge & Sessions` / `Config & Status`), `/feishu [status|ui|panel]` with status-text fallback, `forPlugin('@aiwayds/dsh-feishu')` namespace isolation, and Cordis 4-safe property lookup.
+
 ## [0.29.1] - 2026-12-23
 
 ### Changed
