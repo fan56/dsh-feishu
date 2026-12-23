@@ -854,9 +854,9 @@ export function buildSessionListAsMarkdown(rowsInput: readonly ResumeRow[], now 
 
 // ---------------------------------------------------------- /resume picker --
 
-/** Display label for the `/resume` picker's status column (2nd column). */
+/** Display label for the `/resume` picker's status column (2nd column, icon-only). */
 function formatSessionStatus(status: ResumeRow['status']): string {
-  return status === 'running' ? '🟢 运行中' : '⚪ 空闲'
+  return status === 'running' ? '🟢' : '⚪'
 }
 
 /**
@@ -921,7 +921,7 @@ export function parseResumeAction(data: unknown): ParsedResumeAction | undefined
 /**
  * Build the `/resume` session-picker card (schema 2.0): a native table element
  * (`tag: 'table'`, card JSON 2.0; Feishu client ≥7.20) with four narrow columns
- * — `#` for the `/resume N` index, `状态` (`🟢 运行中` / `⚪ 空闲`),
+ * — `#` for the `/resume N` index, `状态` (`🟢` / `⚪`),
  * `会话` (`preview · dir`), `时间` — so active sessions stand out and stay
  * readable on a phone. The `时间` column shows each row's last-update time:
  * in mtime mode it IS the sort key (jsonl log mtime); in fallback mode (no

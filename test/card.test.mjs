@@ -570,7 +570,7 @@ test('resume picker card renders table + text hint + interactive form', () => {
   assert.equal(table.rows.length, rows.length)
   assert.deepEqual(table.rows.map(r => r.index), [1, 2])
   // Running renders active badge; absent status degrades cleanly to idle.
-  assert.deepEqual(table.rows.map(r => r.status), ['🟢 运行中', '⚪ 空闲'])
+  assert.deepEqual(table.rows.map(r => r.status), ['🟢', '⚪'])
   assert.match(table.rows[0].time, /^\d{2}-\d{2} \d{2}:\d{2}$/)
   assert.equal(typeof table.rows[1].time, 'string')
   assert.equal(card.body.elements[1].tag, 'markdown')
@@ -652,9 +652,9 @@ test('markdown session list renders a GFM ordered list with preview and the hint
   assert.equal(card.body.elements.length, 1)
   assert.equal(card.body.elements[0].tag, 'markdown')
   const lines = card.body.elements[0].content.split('\n')
-  assert.match(lines[0], /^1\. 🟢 运行中 · \*\*github · \d{2}-\d{2} \d{2}:\d{2}\*\* · abcdefgh · fix the login bug$/)
-  assert.match(lines[1], /^2\. ⚪ 空闲 · \*\*tmp · \d{2}-\d{2} \d{2}:\d{2}\*\* · zz987654$/)
-  assert.match(lines[2], /^3\. ⚪ 空闲 · \*\*tmp · \d{2}-\d{2} \d{2}:\d{2}\*\* · yy777777$/)
+  assert.match(lines[0], /^1\. 🟢 · \*\*github · \d{2}-\d{2} \d{2}:\d{2}\*\* · abcdefgh · fix the login bug$/)
+  assert.match(lines[1], /^2\. ⚪ · \*\*tmp · \d{2}-\d{2} \d{2}:\d{2}\*\* · zz987654$/)
+  assert.match(lines[2], /^3\. ⚪ · \*\*tmp · \d{2}-\d{2} \d{2}:\d{2}\*\* · yy777777$/)
   assert.equal(lines.at(-1), '回复 /resume N 进入对应会话')
 })
 
