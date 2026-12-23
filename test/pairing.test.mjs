@@ -384,10 +384,10 @@ test('apply registers /feishu-onboard on the host commands service (before dorma
   // mode 'off' normally stops right after registration — the command must
   // already be in place (first-config works from a fully dormant plugin).
   apply(ctx, { mode: 'off' })
-  assert.equal(registered.length, 1)
-  assert.equal(registered[0].name, 'feishu-onboard')
+  assert.deepEqual(registered.map(d => d.name), ['feishu-onboard', 'feishu'])
   assert.match(registered[0].description, /配置飞书机器人/)
   assert.equal(typeof registered[0].handler, 'function')
+  assert.equal(typeof registered[1].handler, 'function')
 })
 
 test('apply tolerates a missing commands service (warns, never throws)', () => {

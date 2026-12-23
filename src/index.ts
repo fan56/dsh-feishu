@@ -42,6 +42,7 @@ import { UpgradeService } from './upgrade-rpc.ts'
 import { runOnboard, type AskSeam, type CredentialsSource } from './onboard.ts'
 import { buildFeishuSendFileTool } from './send-file-tool.ts'
 import { resolveStatePath, StateStore } from './state-store.ts'
+import { formatFeishuStatusText, mountUiSurface, type FeishuUiSnapshot } from './ui-surface.ts'
 
 export const name = 'dsh-feishu'
 
@@ -720,6 +721,54 @@ export function apply(ctx: Context, config: Config = {}): void {
       return tryArm()
     },
   }
+  const buildUiSnapshot = (): FeishuUiSnapshot => {
+    const resolved = cfgNow()
+    const conn = lastConnection?.connectionStatus() ?? lastFailedConnection ?? unknownConnection()
+    const ops = operatorSources()
+    return {
+      version: readPackageVersion(),
+      mode: resolved.mode,
+      domain: resolved.domain,
+      armed,
+      connectionState: conn.state,
+      connectionDetail: conn.lastError,
+      boundSessionId: store.get().boundSessionId,
+      lastChatId: store.get().lastChatId,
+      operatorCount: new Set([...ops.config, ...ops.paired, ...ops.env]).size,
+      credentialsConfigured: Boolean((resolved.appId || resolved.appIdRef) && (resolved.appSecret || resolved.appSecretRef)),
+      stateScope,
+    }
+  }
+  const uiSurface = mountUiSurface({ ctx, getSnapshot: buildUiSnapshot })
+  try {
+    const commands = ctx.get('commands') as CommandsSeam | undefined
+    if (commands !== undefined && typeof commands.register === 'function') {
+      ctx.effect(() => commands.register({
+        name: 'feishu',
+        description: '飞书桥接状态与 TUI 面板：status | ui | panel',
+        handler: invocation => {
+          const arg = String(invocation.rawInput ?? '').trim().toLowerCase()
+          if (arg === 'ui' || arg === 'panel') {
+            if (uiSurface.active) {
+              uiSurface.openPanel()
+              return { kind: 'success', text: '已打开 Feishu Bridge 面板。' }
+            }
+            return { kind: 'success', text: formatFeishuStatusText(buildUiSnapshot()) }
+          }
+          if (arg === '' || arg === 'status') {
+            return { kind: 'success', text: formatFeishuStatusText(buildUiSnapshot()) }
+          }
+          return { kind: 'error', text: `未知子命令 "${arg}"。用法：/feishu [status|ui|panel]` }
+        },
+      }), 'dsh-feishu: /feishu')
+    }
+  } catch (error) {
+    ctx.logger.warn('dsh-feishu: /feishu registration failed: %o', error)
+  }
+  ctx.effect(() => () => {
+    uiSurface.dispose()
+  }, 'dsh-feishu: uiSurface')
+
   try {
     ctx.inject(['connection'], cctx => {
       registerPanelRpc(cctx as unknown as Parameters<typeof registerPanelRpc>[0], panelDeps)
