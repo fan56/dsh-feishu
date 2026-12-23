@@ -1,5 +1,5 @@
 /**
- * Optional Tier-A `ctx.uiSurface` integration for `dsh-opentui`.
+ * Optional Tier-A `ctx.uiSurface` integration for `dsh-opentui` (`@aiwayds/dsh-ui-protocol` v1).
  *
  * Zero new dependencies, zero secret values ever exposed (only configured
  * booleans and connection/session status metadata), Cordis 4-safe lookup via
@@ -8,51 +8,46 @@
  * @module ui-surface
  */
 
-export type UiTone = 'neutral' | 'accent' | 'ok' | 'warn' | 'error' | 'muted'
-
-export interface UiStatusSpec {
-  id: string
-  text: string
-  tone?: UiTone
-}
-
-export interface UiActionSpec {
-  id: string
-  label: string
-}
-
-export type UiBlockSpec =
-  | { kind: 'text'; text: string; tone?: UiTone }
-  | { kind: 'kv'; rows: Array<{ key: string; value: string }> }
-  | { kind: 'table'; columns: string[]; rows: string[][] }
-
-export interface UiPanelRegistration {
-  id: string
-  title: string
-  tabs?: Array<{ id: string; label: string }>
-  activeTab?: string
-  blocks: UiBlockSpec[]
-  actions?: UiActionSpec[]
-  onTab?: (tabId: string) => void
-  onAction?: (actionId: string) => void
-}
+export type UiTone = 'base' | 'muted' | 'accent' | 'success' | 'warning' | 'danger' | 'code'
 
 export interface UiDisposable {
   dispose(): void
 }
 
-export interface UiPanelHandle extends UiDisposable {
-  update?(next: Partial<UiPanelRegistration>): void
-  open?(): void
+export interface UiActionSpec {
+  readonly id: string
+  readonly label: string
+  readonly tone?: 'primary' | 'ghost' | 'danger'
+}
+
+export interface UiStatusSpec {
+  readonly id: string
+  readonly text: string
+  readonly tone?: UiTone
+  readonly priority?: number
+  readonly align?: 'left' | 'right'
+}
+
+export type UiBlockSpec =
+  | { readonly type: 'text'; readonly text: string; readonly tone?: UiTone; readonly bold?: boolean }
+  | { readonly type: 'kv'; readonly rows: readonly { readonly key: string; readonly value: string; readonly tone?: UiTone }[] }
+  | { readonly type: 'tabs'; readonly activeId?: string; readonly tabs: readonly { readonly id: string; readonly title: string; readonly body: readonly UiBlockSpec[] }[] }
+
+export interface UiPanelRegistration {
+  readonly id: string
+  readonly title: string
+  readonly size?: 'medium' | 'large' | 'xlarge' | 'full'
+  readonly blocks?: readonly UiBlockSpec[]
+  readonly actions?: readonly UiActionSpec[]
+  onAction?(actionId: string, payload?: unknown, sessionId?: string): unknown | Promise<unknown>
 }
 
 export interface UiSurfaceLike {
-  forPlugin?(name: string): UiSurfaceLike
-  setStatus?(spec: UiStatusSpec): UiDisposable | undefined
-  clearStatus?(id: string): void
-  registerPanel?(spec: UiPanelRegistration): UiPanelHandle | undefined
-  removePanel?(id: string): void
-  openPanel?(id: string): void
+  forPlugin?(pluginId: string): UiSurfaceLike
+  registerStatus(def: UiStatusSpec): UiDisposable
+  registerPanel(def: UiPanelRegistration): UiDisposable
+  openPanel(panelId: string, params?: Record<string, unknown>): void
+  updatePanel(panelId: string, patch: { title?: string; blocks?: readonly UiBlockSpec[]; actions?: readonly UiActionSpec[] }): void
 }
 
 export interface MountedUiSurface {
@@ -80,8 +75,6 @@ export interface FeishuUiSnapshot {
 const PLUGIN_NAME = '@aiwayds/dsh-feishu'
 const STATUS_ID = 'status'
 const PANEL_ID = 'overview'
-const TAB_BRIDGE = 'bridge'
-const TAB_CONFIG = 'config'
 
 /** Safely resolve and scope the optional `uiSurface` service (Cordis 4-safe). */
 export function resolveUiSurface(ctx: unknown, pluginName: string = PLUGIN_NAME): UiSurfaceLike | undefined {
@@ -103,15 +96,24 @@ export function resolveUiSurface(ctx: unknown, pluginName: string = PLUGIN_NAME)
     }
   }
   if (!candidate || typeof candidate !== 'object') return undefined
-  const surface = candidate as UiSurfaceLike
-  if (typeof surface.forPlugin === 'function') {
+  const svc = candidate as Partial<UiSurfaceLike>
+  if (
+    typeof svc.registerStatus !== 'function' ||
+    typeof svc.registerPanel !== 'function' ||
+    typeof svc.openPanel !== 'function' ||
+    typeof svc.updatePanel !== 'function'
+  ) {
+    return undefined
+  }
+  if (typeof svc.forPlugin === 'function') {
     try {
-      return surface.forPlugin(pluginName)
+      const scoped = svc.forPlugin(pluginName)
+      if (scoped && typeof scoped === 'object') return scoped
     } catch {
-      return surface
+      return svc as UiSurfaceLike
     }
   }
-  return surface
+  return svc as UiSurfaceLike
 }
 
 /** Build the footer status pill spec from the current secret-free Feishu snapshot. */
@@ -125,50 +127,61 @@ export function buildFeishuStatusSpec(snap: FeishuUiSnapshot): UiStatusSpec {
   return {
     id: STATUS_ID,
     text: boundCount > 0 ? `Feishu ${stateLabel} · ${boundCount}` : `Feishu ${stateLabel}`,
-    tone: online ? 'ok' : snap.armed ? 'warn' : 'muted',
+    tone: online ? 'success' : snap.armed ? 'warning' : 'muted',
   }
 }
 
-/** Build declarative blocks for one tab of the Feishu panel (never includes secrets). */
-export function buildFeishuPanelBlocks(snap: FeishuUiSnapshot, tabId: string = TAB_BRIDGE): UiBlockSpec[] {
-  if (tabId === TAB_CONFIG) {
-    return [
-      {
-        kind: 'kv',
-        rows: [
-          { key: 'Version', value: snap.version },
-          { key: 'Mode', value: snap.mode },
-          { key: 'Domain', value: snap.domain },
-          { key: 'Credentials', value: snap.credentialsConfigured ? 'configured' : 'missing' },
-          { key: 'Operators', value: String(snap.operatorCount) },
-          { key: 'State scope', value: snap.stateScope },
-        ],
-      },
-      {
-        kind: 'text',
-        text: 'Use /feishu-onboard to configure credentials or operators.',
-        tone: 'muted',
-      },
-    ]
-  }
-
-  const rows = [
+/** Build declarative `UiBlock[]` for one tab or the tabbed panel body (never includes secrets). */
+export function buildFeishuPanelBlocks(snap: FeishuUiSnapshot, tabId?: string): UiBlockSpec[] {
+  const bridgeRows = [
     { key: 'Armed', value: snap.armed ? 'yes' : 'no' },
     { key: 'Connection', value: snap.connectionState || 'unknown' },
     { key: 'Bound session', value: snap.boundSessionId ?? '(none)' },
     { key: 'Last chat', value: snap.lastChatId ?? '(none)' },
   ]
   if (snap.connectionDetail) {
-    rows.push({ key: 'Detail', value: snap.connectionDetail })
+    bridgeRows.push({ key: 'Detail', value: snap.connectionDetail })
   }
-  return [
-    { kind: 'kv', rows },
+  const bridgeBody: UiBlockSpec[] = [
+    { type: 'kv', rows: bridgeRows },
     {
-      kind: 'text',
+      type: 'text',
       text: snap.mode === 'off'
         ? 'Feishu bridge is disabled (mode=off).'
         : 'Secret values are never displayed in this surface.',
       tone: 'muted',
+    },
+  ]
+
+  const configBody: UiBlockSpec[] = [
+    {
+      type: 'kv',
+      rows: [
+        { key: 'Version', value: snap.version },
+        { key: 'Mode', value: snap.mode },
+        { key: 'Domain', value: snap.domain },
+        { key: 'Credentials', value: snap.credentialsConfigured ? 'configured' : 'missing' },
+        { key: 'Operators', value: String(snap.operatorCount) },
+        { key: 'State scope', value: snap.stateScope },
+      ],
+    },
+    {
+      type: 'text',
+      text: 'Use /feishu-onboard to configure credentials or operators.',
+      tone: 'muted',
+    },
+  ]
+
+  if (tabId === 'bridge') return bridgeBody
+  if (tabId === 'config') return configBody
+  return [
+    {
+      type: 'tabs',
+      activeId: 'bridge',
+      tabs: [
+        { id: 'bridge', title: 'Bridge & Sessions', body: bridgeBody },
+        { id: 'config', title: 'Config & Status', body: configBody },
+      ],
     },
   ]
 }
@@ -190,7 +203,7 @@ export function formatFeishuStatusText(snap: FeishuUiSnapshot): string {
  */
 export function mountUiSurface(options: { ctx: unknown; getSnapshot: () => FeishuUiSnapshot }): MountedUiSurface {
   const surface = resolveUiSurface(options.ctx, PLUGIN_NAME)
-  if (!surface || (typeof surface.setStatus !== 'function' && typeof surface.registerPanel !== 'function')) {
+  if (!surface) {
     return {
       active: false,
       refresh() {},
@@ -199,94 +212,71 @@ export function mountUiSurface(options: { ctx: unknown; getSnapshot: () => Feish
     }
   }
 
-  let activeTab = TAB_BRIDGE
   let statusHandle: UiDisposable | undefined
-  let panelHandle: UiPanelHandle | undefined
+  let panelHandle: UiDisposable | undefined
+  let disposed = false
 
   const pushStatus = (): void => {
+    if (disposed) return
     try {
-      if (typeof surface.setStatus === 'function') {
-        statusHandle = surface.setStatus(buildFeishuStatusSpec(options.getSnapshot()))
-      }
+      statusHandle = surface.registerStatus(buildFeishuStatusSpec(options.getSnapshot()))
     } catch {
       // Never break bot runtime over UI rendering.
     }
   }
 
-  const pushPanel = (open: boolean = false): void => {
+  const pushPanel = (): void => {
+    if (disposed) return
     try {
-      const payload: Partial<UiPanelRegistration> = {
-        id: PANEL_ID,
+      surface.updatePanel(PANEL_ID, {
         title: 'Feishu Bridge',
-        tabs: [
-          { id: TAB_BRIDGE, label: 'Bridge & Sessions' },
-          { id: TAB_CONFIG, label: 'Config & Status' },
-        ],
-        activeTab,
-        blocks: buildFeishuPanelBlocks(options.getSnapshot(), activeTab),
-        actions: [{ id: 'refresh', label: 'Refresh' }],
-      }
-      if (panelHandle?.update) panelHandle.update(payload)
-      if (open) {
-        if (panelHandle?.open) panelHandle.open()
-        else surface.openPanel?.(PANEL_ID)
-      }
+        blocks: buildFeishuPanelBlocks(options.getSnapshot()),
+      })
     } catch {
       // Never break bot runtime over UI rendering.
     }
   }
 
   pushStatus()
-  if (typeof surface.registerPanel === 'function') {
-    try {
-      panelHandle = surface.registerPanel({
-        id: PANEL_ID,
-        title: 'Feishu Bridge',
-        tabs: [
-          { id: TAB_BRIDGE, label: 'Bridge & Sessions' },
-          { id: TAB_CONFIG, label: 'Config & Status' },
-        ],
-        activeTab,
-        blocks: buildFeishuPanelBlocks(options.getSnapshot(), activeTab),
-        actions: [{ id: 'refresh', label: 'Refresh' }],
-        onTab: tabId => {
-          activeTab = tabId === TAB_CONFIG ? TAB_CONFIG : TAB_BRIDGE
-          pushPanel(false)
-        },
-        onAction: actionId => {
-          if (actionId === 'refresh') {
-            pushStatus()
-            pushPanel(false)
-          }
-        },
-      })
-    } catch {
-      panelHandle = undefined
-    }
+  try {
+    panelHandle = surface.registerPanel({
+      id: PANEL_ID,
+      title: 'Feishu Bridge',
+      size: 'large',
+      blocks: buildFeishuPanelBlocks(options.getSnapshot()),
+      actions: [{ id: 'refresh', label: 'Refresh', tone: 'ghost' }],
+      onAction: actionId => {
+        if (actionId === 'refresh') {
+          pushStatus()
+          pushPanel()
+        }
+        return { ok: true }
+      },
+    })
+  } catch {
+    panelHandle = undefined
   }
 
   return {
     active: true,
     refresh() {
       pushStatus()
-      pushPanel(false)
+      pushPanel()
     },
     openPanel() {
       pushStatus()
-      pushPanel(true)
+      pushPanel()
+      try {
+        surface.openPanel(PANEL_ID)
+      } catch {}
     },
     dispose() {
+      disposed = true
       try {
         panelHandle?.dispose()
       } catch {}
       try {
         statusHandle?.dispose()
-      } catch {}
-      try {
-        if (!panelHandle) surface.removePanel?.(PANEL_ID)
-      } catch {}
-      try {
-        if (!statusHandle) surface.clearStatus?.(STATUS_ID)
       } catch {}
     },
   }

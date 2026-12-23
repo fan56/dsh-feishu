@@ -3,6 +3,11 @@
 All notable changes to dsh-feishu are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.29.3] - 2026-12-23
+
+### Fixed
+- Align `src/ui-surface.ts` with `@aiwayds/dsh-ui-protocol` v1 (`registerStatus`/`registerPanel`/`updatePanel`/`openPanel`, `type: 'tabs' | 'kv' | 'text'`, `SurfaceTone` `success`/`warning`/`muted`).
+
 ## [0.29.2] - 2026-12-23
 
 ### Added

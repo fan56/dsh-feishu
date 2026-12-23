@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { mountUiSurface, resolveUiSurface, buildFeishuStatusSpec, buildFeishuPanelBlocks, formatFeishuStatusText } from '../lib/ui-surface.js'
 
 const sampleSnap = (overrides = {}) => ({
-  version: '0.29.2',
+  version: '0.29.3',
   mode: 'on',
   domain: 'feishu',
   armed: true,
@@ -16,12 +16,42 @@ const sampleSnap = (overrides = {}) => ({
   ...overrides,
 })
 
+function makeMockSurface() {
+  const statuses = []
+  const updates = []
+  const opened = []
+  let disposed = 0
+  let panel
+  const surface = {
+    forPlugin() { return surface },
+    registerStatus(spec) {
+      statuses.push(spec)
+      return { dispose() { disposed++ } }
+    },
+    registerPanel(spec) {
+      panel = spec
+      return { dispose() { disposed++ } }
+    },
+    updatePanel(id, patch) {
+      updates.push({ id, patch })
+    },
+    openPanel(id) {
+      opened.push(id)
+    },
+  }
+  return { surface, statuses, updates, opened, get disposed() { return disposed }, get panel() { return panel } }
+}
+
 test('resolveUiSurface guards Cordis 4 throwing getter and scopes via forPlugin', () => {
   let scoped
   const base = {
+    registerStatus() { return { dispose() {} } },
+    registerPanel() { return { dispose() {} } },
+    openPanel() {},
+    updatePanel() {},
     forPlugin(name) {
       scoped = name
-      return { scoped: true, setStatus() {}, registerPanel() {} }
+      return { ...base, scoped: true }
     },
   }
   const ctx = {
@@ -35,6 +65,7 @@ test('resolveUiSurface guards Cordis 4 throwing getter and scopes via forPlugin'
     get uiSurface() { throw new Error('cannot get property "uiSurface" without inject') },
   }
   assert.equal(resolveUiSurface(bare), undefined)
+  assert.equal(resolveUiSurface({ get: () => ({ setStatus() {} }) }), undefined)
 })
 
 test('without ctx.uiSurface degrades cleanly and never leaks secret-like fields', () => {
@@ -46,52 +77,31 @@ test('without ctx.uiSurface degrades cleanly and never leaks secret-like fields'
   assert.match(text, /credentials: configured/)
 })
 
-test('with ctx.uiSurface registers status + 2-tab panel, refreshes, opens, and disposes without secrets', () => {
-  const statuses = []
-  const updates = []
-  let opened = 0
-  let disposed = 0
-  let panel
+test('with ctx.uiSurface registers status + 2-tab panel per ui-protocol v1, refreshes, opens, and disposes without secrets', () => {
+  const mock = makeMockSurface()
   let current = sampleSnap()
-  const surface = {
-    forPlugin() { return surface },
-    setStatus(spec) {
-      statuses.push(spec)
-      return { dispose() { disposed++ } }
-    },
-    registerPanel(spec) {
-      panel = spec
-      return {
-        update(next) { updates.push(next) },
-        open() { opened++ },
-        dispose() { disposed++ },
-      }
-    },
-  }
 
   const ui = mountUiSurface({
-    ctx: { get: k => (k === 'uiSurface' ? surface : undefined) },
+    ctx: { get: k => (k === 'uiSurface' ? mock.surface : undefined) },
     getSnapshot: () => current,
   })
   assert.equal(ui.active, true)
-  assert.equal(statuses[0].text, 'Feishu online · 1')
-  assert.equal(statuses[0].tone, 'ok')
-  assert.equal(panel.tabs.length, 2)
-
-  panel.onTab('config')
-  const configUpdate = updates.at(-1)
-  assert.equal(configUpdate.activeTab, 'config')
-  assert.doesNotMatch(JSON.stringify(configUpdate), /appSecret|token/i)
+  assert.equal(mock.statuses[0].text, 'Feishu online · 1')
+  assert.equal(mock.statuses[0].tone, 'success')
+  assert.equal(mock.panel.blocks[0].type, 'tabs')
+  assert.equal(mock.panel.blocks[0].tabs.length, 2)
+  assert.doesNotMatch(JSON.stringify(mock.panel.blocks), /appSecret|token/i)
 
   current = sampleSnap({ mode: 'off', armed: false, boundSessionId: undefined })
-  panel.onAction('refresh')
-  assert.equal(statuses.at(-1).text, 'Feishu off')
+  mock.panel.onAction('refresh')
+  assert.equal(mock.statuses.at(-1).text, 'Feishu off')
+  assert.equal(mock.updates.at(-1).id, 'overview')
   assert.equal(buildFeishuStatusSpec(current).tone, 'muted')
-  assert.equal(buildFeishuPanelBlocks(current, 'bridge').some(b => b.kind === 'kv'), true)
+  assert.equal(buildFeishuPanelBlocks(current, 'bridge').some(b => b.type === 'kv'), true)
 
   ui.openPanel()
-  assert.equal(opened, 1)
+  assert.deepEqual(mock.opened, ['overview'])
 
   ui.dispose()
-  assert.equal(disposed, 2)
+  assert.equal(mock.disposed, 2)
 })
