@@ -1,6 +1,6 @@
 {
   "name": "@aiwayds/dsh-feishu",
-  "version": "0.27.3",
+  "version": "0.29.0",
   "description": "Drive a dsh session from Feishu/Lark: live cards, ask cards, steering.",
   "type": "module",
   "main": "lib/index.js",

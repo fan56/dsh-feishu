@@ -75,8 +75,8 @@ export function isNewerVersion(candidate: string, installed: string): boolean {
   for (let i = 0; i < Math.max(idsA.length, idsB.length); i += 1) {
     const x = idsA[i]
     const y = idsB[i]
-    if (x === undefined) return true
-    if (y === undefined) return false
+    if (x === undefined) return false
+    if (y === undefined) return true
     const xNumeric = /^\d+$/.test(x)
     const yNumeric = /^\d+$/.test(y)
     if (xNumeric && yNumeric) {
@@ -84,7 +84,7 @@ export function isNewerVersion(candidate: string, installed: string): boolean {
       if (delta !== 0) return delta > 0
       continue
     }
-    if (xNumeric !== yNumeric) return xNumeric
+    if (xNumeric !== yNumeric) return yNumeric
     if (x !== y) return x > y
   }
   return false

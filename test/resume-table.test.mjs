@@ -1,11 +1,16 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { mkdtempSync, rmSync, utimesSync, writeFileSync, mkdirSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import {
   buildResumeRows,
   isResumableSessionHeader,
+  loadSessionLastUpdates,
   pickResumeRow,
   previewOfEvents,
   readPersistedSession,
+  titleOfEvents,
 } from '../lib/resume-table.js'
 
 function header(id, createdAt, overrides = {}) {
@@ -246,4 +251,101 @@ test('readPersistedSession falls back to legacy inspect when open is absent', as
 test('readPersistedSession refuses a seam exposing neither open nor inspect', async () => {
   const bare = { async list() { return [] } }
   await assert.rejects(() => readPersistedSession(bare, 'x'), /neither open\(\) nor inspect\(\)/)
+})
+
+// ------------------------------------- session/title & active-first sorting --
+
+function titleEvent(title, seq = 3, time = 3) {
+  return { type: 'session/title', seq, time, data: { title } }
+}
+
+test('titleOfEvents and previewOfEvents prefer the latest non-empty session/title', () => {
+  const events = [
+    userEvent('very long raw first user prompt that differs from sidebar'),
+    titleEvent('old title', 2, 2),
+    assistantEvent('reply'),
+    titleEvent('  CS loadtest  ', 4, 4),
+    titleEvent('   ', 5, 5), // blank title ignored
+  ]
+  assert.equal(titleOfEvents(events), 'CS loadtest')
+  assert.equal(previewOfEvents(events), 'CS loadtest')
+  // Only blank titles → falls back to the first direct user prompt.
+  assert.equal(titleOfEvents([userEvent('raw prompt'), titleEvent('   ')]), undefined)
+  assert.equal(previewOfEvents([userEvent('raw prompt'), titleEvent('   ')]), 'raw prompt')
+})
+
+test('buildResumeRows puts running sessions first even when outside the top limit by mtime', async () => {
+  const headers = [
+    header('idle-newest', 500),
+    header('idle-second', 400),
+    header('idle-third', 300),
+    header('run-older', 100),
+    header('run-newer', 200),
+  ]
+  const lastUpdates = new Map([
+    ['idle-newest', 5000],
+    ['idle-second', 4000],
+    ['idle-third', 3000],
+    ['run-older', 1000],
+    ['run-newer', 2000],
+  ])
+  const events = new Map([
+    ['idle-newest', [userEvent('newest idle')]],
+    ['idle-second', [userEvent('second idle')]],
+    ['idle-third', [userEvent('third idle')]],
+    ['run-older', [userEvent('older active')]],
+    ['run-newer', [userEvent('newer active'), titleEvent('Active renamed')]],
+  ])
+  const runningIds = new Set(['run-older', 'run-newer'])
+  const rows = await buildResumeRows(persistence(headers, events), lastUpdates, 3, 2, { runningIds })
+  assert.deepEqual(rows.map(r => r.sessionId), ['run-newer', 'run-older', 'idle-newest'])
+  assert.deepEqual(rows.map(r => r.status), ['running', 'running', 'idle'])
+  assert.deepEqual(rows.map(r => r.index), [1, 2, 3])
+  assert.equal(rows[0].preview, 'Active renamed')
+})
+
+test('running sessions are never dropped by the scratch filter and prefer liveEventsOf', async () => {
+  const headers = [
+    header('run-empty', 100, { cwd: '/tmp/proj' }),
+    header('run-live', 200, { cwd: '/tmp/proj' }),
+    header('idle-scratch', 300),
+    header('idle-real', 50),
+  ]
+  const persisted = new Map([
+    ['run-empty', []], // not flushed yet — must stay!
+    ['run-live', [userEvent('stale disk prompt')]],
+    ['idle-scratch', []],
+    ['idle-real', [userEvent('real idle')]],
+  ])
+  const live = new Map([
+    ['run-live', [userEvent('stale disk prompt'), titleEvent('Live Sidebar Title')]],
+  ])
+  const rows = await buildResumeRows(persistence(headers, persisted), undefined, 10, 6, {
+    runningIds: new Set(['run-empty', 'run-live']),
+    liveEventsOf: id => live.get(id),
+  })
+  assert.deepEqual(rows.map(r => r.sessionId), ['run-live', 'run-empty', 'idle-real'])
+  assert.equal(rows[0].preview, 'Live Sidebar Title')
+  assert.equal(rows[0].status, 'running')
+  assert.equal(rows[1].preview, 'proj · run-empt')
+  assert.equal(rows[1].status, 'running')
+  assert.equal(rows[2].status, 'idle')
+})
+
+test('loadSessionLastUpdates takes the newest mtime across sibling log files', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'dsh-feishu-mtime-'))
+  try {
+    const dir = join(root, '--proj--', 'sess-1')
+    mkdirSync(dir, { recursive: true })
+    const zstd = join(dir, 'session.v3.jsonl.zstd')
+    const raw = join(dir, 'session.v3.jsonl')
+    writeFileSync(zstd, 'old')
+    writeFileSync(raw, 'new')
+    utimesSync(zstd, new Date(10_000), new Date(10_000))
+    utimesSync(raw, new Date(50_000), new Date(50_000))
+    const updates = await loadSessionLastUpdates(root)
+    assert.equal(updates.get('sess-1'), 50_000)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
 })

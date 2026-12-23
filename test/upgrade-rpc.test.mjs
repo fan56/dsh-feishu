@@ -125,6 +125,12 @@ test('isNewerVersion ranks a prerelease below its release and compares rc number
   assert.equal(isNewerVersion('0.22.0-rc.10', '0.22.0-rc.2'), true)
   assert.equal(isNewerVersion('0.22.0-rc.2', '0.22.0-rc.10'), false)
   assert.equal(isNewerVersion('0.22.0-rc.2', '0.22.0-rc.2'), false)
+  // SemVer 2.0.0 §11.4.4: longer prerelease wins when prefix identifiers match.
+  assert.equal(isNewerVersion('1.0.0-alpha.1', '1.0.0-alpha'), true)
+  assert.equal(isNewerVersion('1.0.0-alpha', '1.0.0-alpha.1'), false)
+  // SemVer 2.0.0 §11.4.3: numeric identifiers rank below alphanumeric ones.
+  assert.equal(isNewerVersion('1.0.0-alpha', '1.0.0-1'), true)
+  assert.equal(isNewerVersion('1.0.0-1', '1.0.0-alpha'), false)
 })
 
 test('isNewerVersion never calls malformed input newer', () => {

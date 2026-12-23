@@ -3,6 +3,21 @@
 All notable changes to dsh-feishu are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.29.0] - 2026-12-23
+
+### Added
+- **`/resume` status column and active-first ordering.** The `/resume` picker table now renders a 2nd column `状态` (`🟢 运行中` / `⚪ 空闲`) between `#` and `会话` (with the markdown fallback list and `select_static` dropdown marked consistently, and absent `status` degrading cleanly to `⚪ 空闲` for older persisted pickers). Active/running sessions (`ctx.agents.list()`, the bound agent, or a live read-only watch) sort to the top ahead of idle sessions — before slicing to `RESUME_ROW_LIMIT`, so an active session with an older log mtime still surfaces. Running sessions are never dropped by the scratch filter and prefer in-process live events (`liveEventsOf`) when available.
+
+### Fixed
+- **Unified `/resume` session names with the Web UI sidebar.** `previewOfEvents()` now reads the latest non-empty `session/title` event via the new `titleOfEvents()` helper (matching `@deepseek-ai/dsh-session-title`'s `foldSessionTitle()`) before falling back to the first direct human prompt, non-injected user message, or assistant message.
+- **Read live session events via `snapshotEvents()` on real dsh 0.3 hosts.** `backfillRoute()`, `backfillChild()`, and `newSessionDefaultSelection()` previously accessed `sessions.get(id)?.events`, which is absent on real `Session` objects in dsh 0.3 (`snapshotEvents()` is the live API). A shared `readLiveSessionEvents()` helper supports both `snapshotEvents()` and legacy/test `.events`.
+- **`loadSessionLastUpdates()` now keeps the newest mtime across sibling log files.** Previously it broke on the first existing suffix in `LOG_FILE_NAMES`, allowing a stale compressed sibling to hide newer writes in a raw log.
+- **`isNewerVersion()` in `src/upgrade-rpc.ts` fixed both inverted SemVer 2.0.0 prerelease precedence rules.** Shorter vs longer prerelease identifier lists (§11.4.4: `1.0.0-alpha < 1.0.0-alpha.1`) and numeric vs alphanumeric identifiers (§11.4.3: `1.0.0-1 < 1.0.0-alpha`) are now ordered correctly.
+- **TOCTOU image-size check in `src/outbound.ts`.** `sendMediaFile()` now checks `Math.max(size, bytes.length) <= OUTBOUND_IMAGE_MAX_BYTES` so an image that grew past 10MB between `stat` and `readFile` degrades to the file channel instead of hitting `uploadImage`.
+
+### Tests
+- 866 unit tests pass, 0 fail (`npm test`); clean typecheck (`npm run check`) and build (`npm run build`); real-dsh boot smoke (`npm run smoke`). New coverage for `titleOfEvents`/title precedence, active-first sorting across `limit`, running scratch protection, `liveEventsOf`, sibling max-mtime selection, 4-column picker + markdown status rendering, `FeishuBot.handleResumeList` with running agents and `snapshotEvents()`, `backfillRoute` on `snapshotEvents()`, SemVer prerelease precedence, and outbound image TOCTOU degradation.
+
 ## [0.28.1] - 2026-12-18
 
 ### Fixed
