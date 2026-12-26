@@ -1,7 +1,7 @@
 dsh-feishu
 Copyright 2026 fan56
 
-This product is licensed under the Apache License, Version 2.0.
+Except for the third-party contributions listed below, the project code is licensed under the Apache 2.0-NC License (LicenseRef-Apache-2.0-NC).
 
 This product contains third-party contributions that were originally made
 available under the MIT License. Contributions committed by the individuals
@@ -34,3 +34,6 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+Apache-2.0 era contributions acknowledged:
+Jason25417 — PR #34 (commit f9cb7fc, merged 2026-12-17), received under the Apache License, Version 2.0.

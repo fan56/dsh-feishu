@@ -6,7 +6,7 @@
   "main": "lib/index.js",
   "types": "lib/index.d.ts",
   "icon": "./icon.svg",
-  "license": "Apache-2.0",
+  "license": "SEE LICENSE IN LICENSE",
   "keywords": [
     "dsh",
     "deepseek-harness",
@@ -34,7 +34,8 @@
     "icon.svg",
     "locale/*.json",
     "README.zh.md",
-    "detail"
+    "detail",
+    "NOTICE"
   ],
   "scripts": {
     "link-closure": "node scripts/link-dsh-closure.mjs",
