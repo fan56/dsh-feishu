@@ -3,6 +3,13 @@
 All notable changes to dsh-feishu are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.31.0] - 2026-12-27
+
+### Added
+- **Adapt to DSH `0.4.0-rc.1` Plugin Detail `设置` tab (`plugins.bundle.config`):**
+  - Register `plugins.bundle.config` under `@aiwayds/dsh-feishu` sharing `RowPage` with `formSource` bound (no `standalone: true`), keeping `plugins.row.config` and the 3-effect contract intact.
+  - Existing `navbarEntry` (`auto` / `show` / `hide`) continues to toggle the left-sidebar entry reactively.
+
 ## [0.30.0] - 2026-12-27
 
 ### Changed
