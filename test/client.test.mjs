@@ -444,11 +444,11 @@ test('client: the factory returns inject + apply; inject names all services', ()
   const factoryResult = captured.registrations[0].factory(sandbox_require())
   assert.equal(typeof factoryResult.inject, 'object')
   assert.equal(typeof factoryResult.apply, 'function')
-  for (const service of ['slots', 'locale', 'remote', 'remote.credentials', 'connection']) {
+  for (const service of ['slots', 'locale', 'remote', 'remote:credentials', 'connection']) {
     assert.ok(factoryResult.inject.includes(service), `inject must include ${service}`)
   }
   assert.equal(factoryResult.inject.includes('configForms'), false, 'configForms is bound lazily')
-  assert.deepEqual(clone(factoryResult.inject), ['slots', 'locale', 'remote', 'remote.credentials', 'connection'])
+  assert.deepEqual(clone(factoryResult.inject), ['slots', 'locale', 'remote', 'remote:credentials', 'connection'])
 })
 
 test('client: apply() registers the row config slot and the main panel', async () => {

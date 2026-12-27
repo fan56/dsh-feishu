@@ -2184,7 +2184,7 @@ body[data-ds-dark-theme] .fsr-select{background-image:url("data:image/svg+xml,%3
       /** Required browser services. `configForms` is bound lazily — older
        *  hosts (and the Plugins row surface) need this bundle to mount even
        *  when the settings service is absent. */
-      const inject = ['slots', 'locale', 'remote', 'remote.credentials', 'connection']
+      const inject = ['slots', 'locale', 'remote', 'remote:credentials', 'connection']
 
       /** Register the page, its dictionaries, its stylesheet and the sidebar entry. */
       function apply(ctx) {

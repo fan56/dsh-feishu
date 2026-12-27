@@ -138,14 +138,20 @@ interface AgentsRegistry {
 export interface WorkspaceEntityLike {
   /** Real host uses it for dropdown labels; the shim may omit it. */
   id?: unknown
-  /** Canonicalized in the real host; optional only for shim/degraded paths. */
+  /** Canonicalized in pre-0.4 hosts; optional for shim/0.4+ paths. */
   path?: string
+  /** dsh 0.4+: environment id whose main directory replaces Workspace.path. */
+  defaultEnvironmentId?: string
   title?: unknown
   attachSession?: (sessionId: SessionId) => Promise<void>
 }
 
 /** The host's workspace registry service (structural, optional). */
 export interface WorkspaceRegistryLike {
+  /** dsh 0.4+: environments store providing `mainDirectory(defaultEnvironmentId)`. */
+  environments?: {
+    mainDirectory?: (id: string) => string | undefined
+  }
   /** Async in the real host. Rejects when the path does not resolve; resolves
    * undefined when the directory is not owned by any workspace (legal no-op). */
   resolveByPath?: (path: string) => Promise<WorkspaceEntityLike | undefined>
