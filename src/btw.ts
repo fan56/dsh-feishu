@@ -153,7 +153,9 @@ export function buildBtwSnapshot(messages: readonly Message[], limit: number): M
  * `MessageSourceMap` (the same move `dsh-schedule`/`dsh-tool-jobs` make);
  * consumers that switch on `kind` fall through unknown values by contract.
  */
-declare module '@deepseek-ai/dsh-llm' {
+import type {} from '@deepseek-ai/dsh-llm/types'
+
+declare module '@deepseek-ai/dsh-llm/types' {
   interface MessageSourceMap {
     'dsh-feishu': { kind: 'dsh-feishu' }
   }

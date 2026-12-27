@@ -558,20 +558,25 @@ export class FeishuBot {
         this.ctx.logger.warn('dsh-feishu: turn-stopping fold failed: %o', error)
       }
     })
-    const onRequestError = (this.ctx.on as unknown as (
-      event: 'agent/request-error',
-      listener: (payload: { agent: { readonly id: SessionId }; failure?: { message?: unknown } }) => Promise<{ kind: 'retry' } | undefined>,
+    const onRequestFinish = (this.ctx.on as unknown as (
+      event: 'agent/request-finish',
+      listener: (payload: {
+        agent: { readonly id: SessionId }
+        reason?: { kind?: unknown; failure?: { message?: unknown } }
+      }) => Promise<{ kind: 'retry' } | undefined>,
     ) => () => boolean)
-    const offRequestError = onRequestError('agent/request-error', async payload => {
+    const offRequestError = onRequestFinish('agent/request-finish', async payload => {
       try {
+        const reasonKind = payload.reason?.kind
+        if (reasonKind !== 'error' && reasonKind !== 'aborted') return undefined
         const boundId = this.binder.getSessionId()
         if (boundId !== undefined && String(payload.agent.id) === boundId) {
-          const message = typeof payload.failure?.message === 'string' ? payload.failure.message : undefined
+          const message = typeof payload.reason?.failure?.message === 'string' ? payload.reason.failure.message : undefined
           foldRequestError(this.runState, message)
           this.patchCurrentCard()
         }
       } catch (error) {
-        this.ctx.logger.warn('dsh-feishu: request-error fold failed: %o', error)
+        this.ctx.logger.warn('dsh-feishu: request-finish fold failed: %o', error)
       }
       return undefined // observe-only: never owns the request recovery
     })
@@ -1424,12 +1429,20 @@ export class FeishuBot {
       if (registry?.list !== undefined) {
         const entities = registry.list()
         const choices = entities
-          .filter(workspace => typeof workspace.path === 'string' && workspace.path !== '')
-          .map(workspace => ({
-            value: workspace.path as string,
+          .map(workspace => {
+            const path = typeof workspace.path === 'string' && workspace.path !== ''
+              ? workspace.path
+              : (typeof workspace.defaultEnvironmentId === 'string' && typeof registry.environments?.mainDirectory === 'function'
+                  ? registry.environments.mainDirectory(workspace.defaultEnvironmentId)
+                  : undefined)
+            return { workspace, path }
+          })
+          .filter((row): row is { workspace: typeof entities[number]; path: string } => typeof row.path === 'string' && row.path !== '')
+          .map(({ workspace, path }) => ({
+            value: path,
             label: clipLine(typeof workspace.title === 'string' && workspace.title !== ''
               ? workspace.title
-              : (workspace.path as string).split('/').pop() || (workspace.path as string), 48),
+              : path.split('/').pop() || path, 48),
           }))
         // Set even when EMPTY — an empty list from a PRESENT registry is the
         // NA signal (no workspace to land in); only an ABSENT registry leaves
