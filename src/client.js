@@ -2269,6 +2269,12 @@ body[data-ds-dark-theme] .fsr-select{background-image:url("data:image/svg+xml,%3
             return formSource.mutate(ops, revision)
           },
         }
+        ctx.slots.inject('plugins.bundle.config', () => ctx.slots.register({
+          name: 'plugins.bundle.config',
+          key: PACKAGE,
+          locale: NS,
+          inject: () => ({ ...actions, formSource: formSourceFace }),
+        }, RowPage))
         ctx.slots.inject('main', () => ctx.slots.register({
           name: 'main',
           key: PANEL_ID,

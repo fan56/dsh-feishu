@@ -469,6 +469,48 @@ test('client: apply() registers the row config slot and the main panel', async (
   assert.ok(ctx.recorded.slots.includes('main'))
   // The row page and the standalone panel render the SAME page component.
   assert.equal(ctx.recorded.components['plugins.row.config'], ctx.recorded.components.main)
+  const bundle = registered.find(entry => entry.name === 'plugins.bundle.config')
+  assert.ok(bundle, 'bundle config registration present')
+  assert.equal(bundle.key, '@aiwayds/dsh-feishu')
+  assert.equal(bundle.locale, 'dshFeishuPanel')
+  assert.ok(ctx.recorded.slots.includes('plugins.bundle.config'))
+  assert.equal(ctx.recorded.components['plugins.bundle.config'], ctx.recorded.components.main)
+  assert.equal(ctx.recorded.components['plugins.bundle.config'], ctx.recorded.components['plugins.row.config'])
+  const bundleActions = bundle.inject()
+  assert.equal(typeof bundleActions.formSource?.getSnapshot, 'function', 'bundle config injects formSource')
+  assert.equal(typeof bundleActions.formSource?.subscribe, 'function', 'bundle config formSource is subscribable')
+  assert.equal(typeof bundleActions.formSource?.mutate, 'function', 'bundle config formSource is writable')
+  assert.notEqual(bundleActions.standalone, true, 'bundle config must NOT inject standalone')
+})
+
+test('client: plugins.bundle.config renders cleanly without props.form', async () => {
+  const { captured } = loadClient()
+  const ctx = fakeCtx()
+  const { api, render } = makeReact()
+  captured.registrations[0].factory(() => api).apply(ctx)
+  await settle()
+  const Page = ctx.recorded.components['plugins.bundle.config']
+  const bundleActions = ctx.recorded.registrations.find((entry) => entry.name === 'plugins.bundle.config').inject()
+  const tree = render(Page, {
+    ...bundleActions,
+    t: translatorOf(ctx),
+    view: 'page',
+    form: undefined,
+  })
+  await settle()
+  const pages = collect(tree, (node) => node.type === 'div' && String(node.props?.className ?? '').startsWith('fsr-page'))
+  assert.ok(pages.length >= 1, 'bundle config renders root page element')
+  assert.ok(pages.every((n) => !n.props.className.includes('fsr-page-standalone')), 'bundle config must not use standalone scroll class')
+  assert.ok(pages.every((n) => n.props['data-fsr-host'] === 'row'), 'bundle config uses row hostPath to hide duplicate title')
+  const switches = collect(tree, (node) => node.props?.role === 'switch')
+  assert.ok(switches.length >= 3, `expected switches from formSource when props.form is undefined, got ${switches.length}`)
+  const round = switches.find((node) => node.props.id === 'fsr-f-roundButtons')
+  assert.ok(round, 'roundButtons switch renders from formSource')
+  assert.equal(round.props['aria-checked'], false)
+  round.props.onClick()
+  await settle()
+  assert.ok((ctx.recorded.mutate ?? []).some(([ops]) => ops.some((op) => op.path[0] === 'roundButtons' && op.value === 'on')),
+    `expected roundButtons write through formSource, got ${JSON.stringify(ctx.recorded.mutate)}`)
 })
 
 test('client: sidebar entry is always visible unless navbarEntry is hide', async () => {
