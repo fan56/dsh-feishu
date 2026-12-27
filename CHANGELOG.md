@@ -3,6 +3,16 @@
 All notable changes to dsh-feishu are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.30.0] - 2026-12-27
+
+### Changed
+- **Adapt to `@deepseek-ai/dsh@0.4.0-rc.1` (promoted to npm `latest`):**
+  - Bump peer range to `>=0.4.0-rc.1 <0.5.0`, `@deepseek-ai/cordis` to `4.3.0`, and `@deepseek-ai/schemastery` to `3.21.0`.
+  - Migrate `agent/request-error` listeners to `agent/request-finish` (`reason.kind` guard, `reason.failure?.message`).
+  - Read workspace main directory via `registry.environments.mainDirectory(workspace.defaultEnvironmentId)` with legacy `workspace.path` fallback.
+  - Move `MessageSourceMap` augmentation to `@deepseek-ai/dsh-llm/types` and remove duplicate `tool-workflow/agent-start` / `tool-workflow/agent-end` event augmentations.
+  - Update client injected service key from `'remote.credentials'` to `'remote:credentials'`.
+
 ## [0.30.0-rc.2] - 2026-12-27
 
 ### Changed
