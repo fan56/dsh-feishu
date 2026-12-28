@@ -26,6 +26,7 @@
 
 import { validateConfigWrite } from './config.ts'
 import type { PanelConnection } from './lark-client.ts'
+import { UpgradeRpcError } from './upgrade-error.ts'
 
 /** Path prefix of the panel routes. */
 export const PANEL_API_PREFIX = '/api/feishu'
@@ -113,7 +114,7 @@ export interface PanelRpcDeps {
    */
   editConfig?(entry: unknown, change: (current: Record<string, unknown>) => Record<string, unknown>): Promise<void>
   /** Delegate the upgrade chip's check/run action to the upgrade service. */
-  upgrade(action: 'check' | 'run', target?: string): Promise<unknown>
+  upgrade(action: 'check' | 'run', target?: string, locale?: 'zh' | 'en'): Promise<unknown>
   /** Unbind: clear the persisted bound session and release the binder. */
   unbind(): Promise<void>
   /** Force reconnect: dispose the running bot and try to arm again. */
@@ -174,8 +175,12 @@ export async function parseClientRequest(raw: unknown, expectedMethod: string, o
   return schema.clientRequestSchema.safeParse(raw) as { success: boolean; data?: { type: 'client-request'; rpcId: string; method: string; payload: unknown } }
 }
 
-function failureOf(error: unknown): { code: string; message: string; details: Record<string, never> } {
+function failureOf(error: unknown): { code: string; message: string; details: Record<string, unknown> } {
   if (error instanceof PanelRpcError) return { code: error.code, message: error.message, details: {} }
+  if (error instanceof UpgradeRpcError) {
+    const details = isRecord(error.details) ? error.details : {}
+    return { code: error.code, message: error.message, details }
+  }
   return { code: 'io_error', message: error instanceof Error ? error.message : String(error), details: {} }
 }
 
@@ -306,10 +311,15 @@ export function registerPanelRpc(ctx: {
       if (!isRecord(payload)) throw new PanelRpcError('invalid_input', 'upgrade 需要 { action }')
       const keys = Object.keys(payload)
       const { action, target } = payload
+      const locale = payload.locale === 'zh' || payload.locale === 'en' ? payload.locale : undefined
       let parsed: { action: 'check'; target?: undefined } | { action: 'run'; target: string }
-      if (action === 'check' && keys.length === 1) {
+      if (action === 'check' && keys.every(key => key === 'action' || key === 'locale')) {
         parsed = { action: 'check' }
-      } else if (action === 'run' && keys.length === 2 && typeof target === 'string' && target.trim() !== '') {
+      } else if (
+        action === 'run'
+        && keys.every(key => key === 'action' || key === 'target' || key === 'locale')
+        && typeof target === 'string' && target.trim() !== ''
+      ) {
         parsed = { action: 'run', target: target.trim() }
       } else {
         throw new PanelRpcError('invalid_input', 'upgrade action 必须是 check 或 run + target')
@@ -317,7 +327,9 @@ export function registerPanelRpc(ctx: {
       if (typeof deps.upgrade !== 'function') {
         throw new PanelRpcError('upgrade_unavailable', 'upgrade service unavailable')
       }
-      return deps.upgrade(parsed.action, parsed.target)
+      return locale === undefined
+        ? deps.upgrade(parsed.action, parsed.target)
+        : deps.upgrade(parsed.action, parsed.target, locale)
     },
   }
   for (const endpoint of PANEL_ENDPOINTS) {
