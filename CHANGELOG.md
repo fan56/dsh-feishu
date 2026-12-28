@@ -3,6 +3,12 @@
 All notable changes to dsh-feishu are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.31.1] - 2026-12-28
+
+### Fixed
+- **Read-only watch teardown no longer races an in-flight promote retry.** Unloading or hot-reloading the plugin now fully clears the watched session's promote retry: a teardown that lands inside one of the watch body's awaits (header lookup, file stat, backfill tick) is no longer missed, so no promote-polling or log-polling timers are re-installed after `detach()`/`dispose()`. `bind` and `createNew` that hit an in-flight retry now abort it first (awaiting the body to settle) before binding.
+- A promote that completes while the session is being detached, recreated via `/new`, or the plugin is being unloaded no longer runs the callback — it never writes back the binding or drains queued messages.
+
 ## [0.31.0] - 2026-12-27
 
 ### Added
