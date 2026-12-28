@@ -3,6 +3,26 @@
 All notable changes to dsh-feishu are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.32.0-rc.1] - 2026-12-28
+
+Release candidate for 0.32.0, published to the npm `next` tag. Same changes as 0.32.0 below.
+
+## [0.32.0] - 2026-12-28
+
+### Changed
+- **Settings-page upgrade button now goes through the host plugin manager:**
+  - `UpgradeService.run` calls `pluginManager.updateBundle` instead of spawning pnpm itself, so the upgrade uses the pnpm configured by the host for the profile; removed `PNPM_PATH` and the pnpm path fallback.
+  - Requires a host providing `pluginManager.updateBundle`; hosts without it refuse the upgrade and point the user to the Plugins page.
+  - Copies installed via a local path or any git install can no longer be upgraded from the button.
+  - The upgraded version is recorded as an exact version.
+  - The upgrade target must pass the host's DSH compatibility check.
+  - The success notice distinguishes "applied" from "restart required".
+  - On hosts with hot reload enabled, the plugin is temporarily disabled during an upgrade and reloaded automatically afterwards; if disabling the old version fails, re-enable it from the Plugins page.
+  - Upgrade error messages follow the UI language (Chinese or English).
+
+### Fixed
+- Upgrading from the desktop App no longer rewrites the profile with another pnpm's store, which previously made the App's plugin manager report `ERR_PNPM_UNEXPECTED_STORE`.
+
 ## [0.31.0] - 2026-12-27
 
 ### Added
