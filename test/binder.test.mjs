@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { MessageChannel } from 'node:worker_threads'
 import { SessionAlreadyOwnedError } from '@deepseek-ai/dsh-session-persistence'
 import { SessionBinder } from '../lib/binder.js'
 import { sessionLogRoot } from '../lib/resume-table.js'
@@ -447,7 +448,7 @@ test('watchRemote backfills durable rows and detach clears the view', async () =
   }
 })
 
-test('a successful bind exits the read-only remote view', async () => {
+test('a successful bind exits the read-only remote view', { timeout: 5000 }, async () => {
   const root = mkdtempSync(join(tmpdir(), 'dsh-feishu-view-'))
   process.env.DSH_SESSION_ROOT = root
   const reg = makeRegistry()
@@ -481,7 +482,7 @@ test('a successful bind exits the read-only remote view', async () => {
   }
 })
 
-test('createNew exits the read-only remote view', async () => {
+test('createNew exits the read-only remote view', { timeout: 5000 }, async () => {
   const root = mkdtempSync(join(tmpdir(), 'dsh-feishu-view-'))
   process.env.DSH_SESSION_ROOT = root
   const reg = makeRegistry()
@@ -526,7 +527,65 @@ function makeViewBinder(reg, promoteIntervalMs) {
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
 
-test('a won promote invokes the hook; the queue drains into the fresh agent', async () => {
+// Counts ref'd Timeout resources only — coupled to the design choice of NOT
+// unref'ing the tail/promote timers (an unref'd timer would not show up).
+const timeoutCount = () => process.getActiveResourcesInfo().filter(t => t === 'Timeout').length
+
+function withDeadline(promise, ms, what) {
+  let timer
+  return Promise.race([
+    promise.finally(() => clearTimeout(timer)),
+    new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`timed out waiting for ${what}`)), ms)
+    }),
+  ])
+}
+
+/** Manual gate: the parked side signals `entered` and waits for `release()`. */
+function makeGate() {
+  let arrive
+  let open
+  const entered = new Promise(resolve => { arrive = resolve })
+  const gate = new Promise(resolve => { open = resolve })
+  return {
+    entered,
+    arrive: () => arrive(),
+    wait: gate,
+    release: () => open(),
+  }
+}
+
+/** Context whose sessionPersistence.list() / decode doubles can be gated by call number. */
+function makeGatedContext({ registry, headers = [{ id: 'sess-view', cwd: '/proj/v' }], gateListAt, listGate, gateDecodeAt, decodeGate, log = VIEW_LOG }) {
+  const calls = { list: 0, decode: 0 }
+  const decode = async () => {
+    calls.decode += 1
+    if (calls.decode === gateDecodeAt) {
+      decodeGate.arrive()
+      await decodeGate.wait
+    }
+    return log
+  }
+  const ctx = {
+    agents: registry.agents,
+    get(key) {
+      if (key !== 'sessionPersistence') return undefined
+      return {
+        list: async () => {
+          calls.list += 1
+          if (calls.list === gateListAt) {
+            listGate.arrive()
+            await listGate.wait
+          }
+          return headers
+        },
+      }
+    },
+  }
+  return { ctx, calls, decode }
+}
+
+test('a won promote invokes the hook; the queue drains into the fresh agent', { timeout: 5000 }, async () => {
   const root = mkdtempSync(join(tmpdir(), 'dsh-feishu-view-'))
   process.env.DSH_SESSION_ROOT = root
   const reg = makeRegistry()
@@ -561,7 +620,7 @@ test('a won promote invokes the hook; the queue drains into the fresh agent', as
   }
 })
 
-test('a lost promote keeps watching through the ORIGINAL view callback', async () => {
+test('a lost promote keeps watching through the ORIGINAL view callback', { timeout: 5000 }, async () => {
   const root = mkdtempSync(join(tmpdir(), 'dsh-feishu-view-'))
   process.env.DSH_SESSION_ROOT = root
   const reg = makeRegistry()
@@ -576,6 +635,10 @@ test('a lost promote keeps watching through the ORIGINAL view callback', async (
     binder.queueRemoteFollowup('x')
     await sleep(150)
     assert.equal(hooks.length, 0, 'the bind never won against the live owner')
+    // The re-watch lands asynchronously after the failed probe, so sample
+    // until the view is back (1s budget) instead of asserting on one tick.
+    const deadline = Date.now() + 1000
+    while (!binder.isReadOnlyView() && Date.now() < deadline) await sleep(5)
     assert.equal(binder.isReadOnlyView(), true, 'back to spectating, not a dead view')
     assert.ok(seen.length > baseline, 'the re-watch reuses the original onEvents (backfill reflows)')
   } finally {
@@ -587,7 +650,7 @@ test('a lost promote keeps watching through the ORIGINAL view callback', async (
   }
 })
 
-test('an explicit resume of the watched session reports the takeover and keeps the queue', async () => {
+test('an explicit resume of the watched session reports the takeover and keeps the queue', { timeout: 5000 }, async () => {
   const root = mkdtempSync(join(tmpdir(), 'dsh-feishu-view-'))
   process.env.DSH_SESSION_ROOT = root
   const reg = makeRegistry()
@@ -609,7 +672,7 @@ test('an explicit resume of the watched session reports the takeover and keeps t
   }
 })
 
-test('resuming a DIFFERENT session drops the queue as stale', async () => {
+test('resuming a DIFFERENT session drops the queue as stale', { timeout: 5000 }, async () => {
   const root = mkdtempSync(join(tmpdir(), 'dsh-feishu-view-'))
   process.env.DSH_SESSION_ROOT = root
   const reg = makeRegistry()
@@ -630,6 +693,330 @@ test('resuming a DIFFERENT session drops the queue as stale', async () => {
     rmSync(root, { recursive: true, force: true })
   }
 })
+
+// ---------------------------------------------------------------------------
+// Teardown racing a watch/retry in flight: detach()/dispose() must wait for
+// the in-flight body to observe the invalidation and exit instead of letting
+// it re-install timers after the teardown already returned.
+
+test('detach during a promote retry headerCwdOf wait stops the retry and leaves no timers', { timeout: 5000 }, async () => {
+  const root = mkdtempSync(join(tmpdir(), 'dsh-feishu-view-'))
+  process.env.DSH_SESSION_ROOT = root
+  const baseline = timeoutCount()
+  const reg = makeRegistry()
+  let resumeCalls = 0
+  reg.agents.resume = async () => {
+    resumeCalls += 1
+    throw new SessionAlreadyOwnedError('sess-view')
+  }
+  const listGate = makeGate()
+  const gated = makeGatedContext({ registry: reg, gateListAt: 2, listGate })
+  const binder = new SessionBinder(gated.ctx, {
+    viewerOptions: { intervalMs: 60_000, promoteIntervalMs: 10, decode: gated.decode },
+  })
+  const hooks = []
+  try {
+    await binder.watchRemote('sess-view', () => {})
+    binder.setOnPromotable(async () => { hooks.push(1) })
+    binder.queueRemoteFollowup('x')
+    // list() #2 is the retry's headerCwdOf (checkpoint one).
+    await withDeadline(listGate.entered, 1000, 'the promote retry list() gate')
+    let detached = false
+    const detachPromise = binder.detach().then(() => { detached = true })
+    await sleep(20)
+    assert.equal(detached, false, 'detach waits for the in-flight re-watch body')
+    const callsAtDetach = resumeCalls
+    listGate.release()
+    await detachPromise
+    assert.equal(timeoutCount(), baseline, 'no timer survives detach')
+    await sleep(60)
+    assert.equal(resumeCalls, callsAtDetach, 'the promote retry does not resume again')
+    assert.equal(hooks.length, 0, 'the promote hook never ran')
+    assert.equal(binder.isReadOnlyView(), false)
+    assert.equal(binder.getSessionId(), undefined)
+  } finally {
+    binder.takeOutbox()
+    listGate.release()
+    await sleep(20)
+    await binder.detach()
+    delete process.env.DSH_SESSION_ROOT
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('dispose during a promote retry backfill tick stops the retry and leaves no timers', { timeout: 5000 }, async () => {
+  const root = mkdtempSync(join(tmpdir(), 'dsh-feishu-view-'))
+  process.env.DSH_SESSION_ROOT = root
+  const baseline = timeoutCount()
+  const reg = makeRegistry()
+  let resumeCalls = 0
+  reg.agents.resume = async () => {
+    resumeCalls += 1
+    throw new SessionAlreadyOwnedError('sess-view')
+  }
+  const decodeGate = makeGate()
+  // decode() #2 is the retry's tail.tickOnce() backfill (checkpoint three).
+  const gated = makeGatedContext({ registry: reg, gateDecodeAt: 2, decodeGate })
+  const binder = new SessionBinder(gated.ctx, {
+    viewerOptions: { intervalMs: 60_000, promoteIntervalMs: 10, decode: gated.decode },
+  })
+  const hooks = []
+  let released = false
+  try {
+    await binder.watchRemote('sess-view', () => {})
+    binder.setOnPromotable(async () => { hooks.push(1) })
+    binder.queueRemoteFollowup('x')
+    await withDeadline(decodeGate.entered, 1000, 'the promote retry decode() gate')
+    let disposed = false
+    const disposePromise = binder.dispose().then(() => { disposed = true })
+    await sleep(20)
+    assert.equal(disposed, false, 'dispose waits for the in-flight re-watch body')
+    const callsAtDispose = resumeCalls
+    decodeGate.release()
+    released = true
+    await disposePromise
+    assert.equal(timeoutCount(), baseline, 'no timer survives dispose')
+    await sleep(60)
+    assert.equal(resumeCalls, callsAtDispose, 'the promote retry does not resume again')
+    assert.equal(hooks.length, 0, 'the promote hook never ran')
+    assert.equal(binder.isReadOnlyView(), false)
+    assert.equal(binder.getSessionId(), undefined)
+  } finally {
+    // A test that failed before releasing leaves the body parked on the gate
+    // (no timers); releasing it would let the unfixed body start an orphan
+    // tail timer nothing can clear.
+    if (released) {
+      binder.takeOutbox()
+      await sleep(20)
+      await binder.detach()
+    }
+    delete process.env.DSH_SESSION_ROOT
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('dispose during a public watchRemote resolves the watch without leaking timers', { timeout: 5000 }, async () => {
+  const root = mkdtempSync(join(tmpdir(), 'dsh-feishu-view-'))
+  process.env.DSH_SESSION_ROOT = root
+  const baseline = timeoutCount()
+  const reg = makeRegistry()
+  const listGate = makeGate()
+  // list() #1 is the public watchRemote's headerCwdOf (checkpoint one).
+  const gated = makeGatedContext({ registry: reg, gateListAt: 1, listGate })
+  const binder = new SessionBinder(gated.ctx, {
+    viewerOptions: { intervalMs: 60_000, decode: gated.decode },
+  })
+  try {
+    const watchPromise = binder.watchRemote('sess-view', () => {})
+    await withDeadline(listGate.entered, 1000, 'the watchRemote list() gate')
+    const disposePromise = binder.dispose()
+    await sleep(10)
+    listGate.release()
+    const outcome = await watchPromise.then(() => 'resolved', error => error)
+    assert.equal(outcome, 'resolved', 'an invalidated in-flight watch resolves, it does not reject')
+    await disposePromise
+    assert.equal(timeoutCount(), baseline, 'no timer survives dispose')
+    assert.equal(binder.isReadOnlyView(), false)
+  } finally {
+    listGate.release()
+    await sleep(20)
+    await binder.detach()
+    delete process.env.DSH_SESSION_ROOT
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('lifecycle ops keep working after detach and concurrent teardown settles', { timeout: 5000 }, async () => {
+  const root = mkdtempSync(join(tmpdir(), 'dsh-feishu-view-'))
+  process.env.DSH_SESSION_ROOT = root
+  const reg = makeRegistry()
+  const binder = makeViewBinder(reg, 10)
+  try {
+    await binder.bind('sess-a')
+    assert.equal(binder.getSessionId(), 'sess-a')
+    await binder.detach()
+    assert.equal(binder.getSessionId(), undefined)
+
+    const bound = await binder.bind('sess-a')
+    assert.equal(bound.sessionId, 'sess-a')
+    assert.equal(binder.getSessionId(), 'sess-a')
+    await binder.detach()
+
+    await binder.watchRemote('sess-view', () => {})
+    assert.equal(binder.isReadOnlyView(), true)
+    await binder.detach()
+    assert.equal(binder.isReadOnlyView(), false)
+
+    const created = await binder.createNew('/tmp/work')
+    assert.equal(created.mode, 'created')
+    assert.equal(binder.getSessionId(), created.sessionId)
+
+    await Promise.all([binder.detach(), binder.detach(), binder.dispose()])
+    assert.equal(binder.getSessionId(), undefined)
+    assert.equal(binder.isReadOnlyView(), false)
+  } finally {
+    await binder.detach()
+    delete process.env.DSH_SESSION_ROOT
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('bind racing an in-flight promote re-watch ends bound and out of the read-only view', { timeout: 5000 }, async () => {
+  const root = mkdtempSync(join(tmpdir(), 'dsh-feishu-view-'))
+  process.env.DSH_SESSION_ROOT = root
+  const reg = makeRegistry()
+  const realResume = reg.agents.resume
+  reg.agents.resume = async () => { throw new SessionAlreadyOwnedError('sess-view') }
+  const listGate = makeGate()
+  // list() #2 is the promote retry's headerCwdOf.
+  const gated = makeGatedContext({ registry: reg, gateListAt: 2, listGate })
+  const binder = new SessionBinder(gated.ctx, {
+    viewerOptions: { intervalMs: 60_000, promoteIntervalMs: 10, decode: gated.decode },
+  })
+  try {
+    await binder.watchRemote('sess-view', () => {})
+    binder.setOnPromotable(async () => {})
+    binder.queueRemoteFollowup('x')
+    await withDeadline(listGate.entered, 1000, 'the promote retry re-watch gate')
+    // The foreign owner released: an explicit bind can now win.
+    reg.agents.resume = realResume
+    let bound = false
+    const bindPromise = binder.bind('sess-view').then(result => { bound = true; return result })
+    await sleep(20)
+    assert.equal(bound, false, 'bind waits for the in-flight re-watch body')
+    listGate.release()
+    const result = await bindPromise
+    assert.equal(result.sessionId, 'sess-view')
+    assert.equal(binder.getSessionId(), 'sess-view')
+    assert.equal(binder.isReadOnlyView(), false, 'the stale re-watch did not resurrect the view')
+    assert.notEqual(binder.getAgent(), undefined)
+  } finally {
+    binder.takeOutbox()
+    listGate.release()
+    await sleep(20)
+    await binder.detach()
+    delete process.env.DSH_SESSION_ROOT
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('detach during the promote bind success window skips the hook', { timeout: 5000 }, async () => {
+  const root = mkdtempSync(join(tmpdir(), 'dsh-feishu-view-'))
+  process.env.DSH_SESSION_ROOT = root
+  const baseline = timeoutCount()
+  const reg = makeRegistry()
+  const realResume = reg.agents.resume
+  const resumeGate = makeGate()
+  reg.agents.resume = async options => {
+    resumeGate.arrive()
+    await resumeGate.wait
+    return realResume(options)
+  }
+  const binder = makeViewBinder(reg, 10)
+  const hooks = []
+  try {
+    await binder.watchRemote('sess-view', () => {})
+    binder.setOnPromotable(async () => { hooks.push(1) })
+    binder.queueRemoteFollowup('x')
+    await withDeadline(resumeGate.entered, 1000, 'the promote bind resume gate')
+    await binder.detach()
+    resumeGate.release()
+    await sleep(60)
+    assert.equal(hooks.length, 0, 'detach invalidated the promote before the hook')
+    assert.equal(binder.isReadOnlyView(), false)
+    assert.equal(timeoutCount(), baseline, 'no timer survives detach')
+  } finally {
+    resumeGate.release()
+    binder.takeOutbox()
+    await sleep(20)
+    await binder.detach()
+    delete process.env.DSH_SESSION_ROOT
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('dispose during the promote bind success window skips the hook', { timeout: 5000 }, async () => {
+  const root = mkdtempSync(join(tmpdir(), 'dsh-feishu-view-'))
+  process.env.DSH_SESSION_ROOT = root
+  const baseline = timeoutCount()
+  const reg = makeRegistry()
+  const realResume = reg.agents.resume
+  const resumeGate = makeGate()
+  reg.agents.resume = async options => {
+    resumeGate.arrive()
+    await resumeGate.wait
+    return realResume(options)
+  }
+  const binder = makeViewBinder(reg, 10)
+  const hooks = []
+  try {
+    await binder.watchRemote('sess-view', () => {})
+    binder.setOnPromotable(async () => { hooks.push(1) })
+    binder.queueRemoteFollowup('x')
+    await withDeadline(resumeGate.entered, 1000, 'the promote bind resume gate')
+    await binder.dispose()
+    resumeGate.release()
+    await sleep(60)
+    assert.equal(hooks.length, 0, 'dispose invalidated the promote before the hook')
+    assert.equal(binder.isReadOnlyView(), false)
+    assert.equal(timeoutCount(), baseline, 'no timer survives dispose')
+  } finally {
+    resumeGate.release()
+    binder.takeOutbox()
+    await sleep(20)
+    await binder.detach()
+    delete process.env.DSH_SESSION_ROOT
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('dispose returns within stopWatchTimeoutMs when the watch body never settles', { timeout: 5000 }, async () => {
+  const root = mkdtempSync(join(tmpdir(), 'dsh-feishu-view-'))
+  process.env.DSH_SESSION_ROOT = root
+  const baseline = timeoutCount()
+  const reg = makeRegistry()
+  const listGate = makeGate()
+  // list() #1 is the initial watchRemote's headerCwdOf — never released.
+  const gated = makeGatedContext({ registry: reg, gateListAt: 1, listGate })
+  const binder = new SessionBinder(gated.ctx, {
+    viewerOptions: { intervalMs: 60_000, decode: gated.decode },
+    stopWatchTimeoutMs: 50,
+  })
+  // A pending promise does not keep the event loop alive; without a non-Timeout
+  // keepalive the node:test harness would arm its own exit-handler interval
+  // during the unref'd wait, polluting the Timeout count asserted below.
+  const { port1, port2 } = new MessageChannel()
+  port1.on('message', () => {})
+  try {
+    void binder.watchRemote('sess-view', () => {})
+    await withDeadline(listGate.entered, 1000, 'the initial watch list() gate')
+    const started = Date.now()
+    await binder.dispose()
+    const elapsed = Date.now() - started
+    assert.ok(elapsed < 2000, `dispose returned in ${elapsed}ms, bounded by the timeout`)
+    assert.equal(timeoutCount(), baseline, 'the wait timer is cleared and unref-ed')
+    const startedAgain = Date.now()
+    await binder.dispose()
+    const disposeAgain = Date.now() - startedAgain
+    const startedDetach = Date.now()
+    await binder.detach()
+    const detachElapsed = Date.now() - startedDetach
+    assert.ok(disposeAgain < 20, `a later dispose returned in ${disposeAgain}ms without re-waiting the abandoned body`)
+    assert.ok(detachElapsed < 20, `a later detach returned in ${detachElapsed}ms without re-waiting the abandoned body`)
+    await sleep(80)
+    assert.equal(timeoutCount(), baseline, 'no timer remains after the observe window')
+    assert.equal(binder.isReadOnlyView(), false)
+  } finally {
+    port1.close()
+    port2.close()
+    delete process.env.DSH_SESSION_ROOT
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('detach during the remote watch stat loop', {
+  skip: 'stat is a module-level node:fs/promises import with no injection seam; the checkpoint cannot be gated deterministically without changing production imports',
+}, async () => {})
 
 // ---------------------------------------------------------------------------
 // Agent-preset composition (issue #2): a bare create/resume composes against

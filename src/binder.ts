@@ -22,6 +22,7 @@
 
 import { stat } from 'node:fs/promises'
 import { join } from 'node:path'
+import { clearTimeout as clearTimerTimeout, setTimeout as timerTimeout } from 'node:timers'
 import type { Context } from '@deepseek-ai/cordis'
 import { installModelSelection, type Agent, type AgentHandle, type Model, type ModelSelection } from '@deepseek-ai/dsh-agent'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
@@ -169,6 +170,9 @@ const warnedWorkspaceDrifts = new Set<WorkspaceDrift>()
  * and holds the global binding lock, so a wedged host service must not wedge /new. */
 const WORKSPACE_ATTACH_TIMEOUT_MS = 2500
 
+/** Ceiling for awaiting an in-flight watch body in stopWatchRemote. */
+const STOP_WATCH_TIMEOUT_MS = 5000
+
 /**
  * One-bound-session-at-a-time binder. Concurrent binds serialize on the
  * in-flight task so `/resume 3` racing `/resume 5` cannot leak handles.
@@ -200,16 +204,25 @@ export class SessionBinder {
   private readonly outbox: string[] = []
   private promotingRemote = false
   private promoteTimer: ReturnType<typeof setInterval> | undefined
+  /** Watch generation — bumped on every invalidation; in-flight bodies and
+   * retries compare against the value they captured and bail when it moved. */
+  private watchGen = 0
+  /** Watch body currently being installed, awaited by stopWatchRemote. */
+  private watchInFlight: Promise<void> | undefined
   /** Injectable in tests; production uses WORKSPACE_ATTACH_TIMEOUT_MS. */
   private readonly attachTimeoutMs: number
+  /** Injectable in tests; production uses STOP_WATCH_TIMEOUT_MS. */
+  private readonly stopWatchTimeoutMs: number
 
   constructor(ctx: Context, options: {
     viewerOptions?: { intervalMs?: number; decode?(file: string): Promise<string> }
     attachTimeoutMs?: number
+    stopWatchTimeoutMs?: number
   } = {}) {
     this.ctx = ctx
     this.viewerOptions = { promoteIntervalMs: 1000, ...(options.viewerOptions ?? {}) }
     this.attachTimeoutMs = options.attachTimeoutMs ?? WORKSPACE_ATTACH_TIMEOUT_MS
+    this.stopWatchTimeoutMs = options.stopWatchTimeoutMs ?? STOP_WATCH_TIMEOUT_MS
     this.hook = (options as { onPromotable?: (id: string) => Promise<void> }).onPromotable
     // ctx.agents is injected (plugin `inject`); the structural cast keeps
     // this module free of the full registry type.
@@ -250,9 +263,16 @@ export class SessionBinder {
 
   private startPromotePoll(watchId: string): void {
     if (this.promoteTimer !== undefined) return
-    this.promoteTimer = setInterval(() => void this.runExclusive(async () => {
-      await this.maybePromoteRemoteInner(watchId)
-    }), this.viewerOptions.promoteIntervalMs ?? 1000)
+    const gen = this.watchGen
+    this.promoteTimer = setInterval(() => {
+      if (this.watchGen !== gen) {
+        this.stopPromotePoll()
+        return
+      }
+      void this.runExclusive(async () => {
+        await this.maybePromoteRemoteInner(watchId, gen)
+      })
+    }, this.viewerOptions.promoteIntervalMs ?? 1000)
   }
 
   private stopPromotePoll(): void {
@@ -262,7 +282,8 @@ export class SessionBinder {
   }
 
   /** Queue non-empty + bind winnable ⇒ take over via registered hook. */
-  private async maybePromoteRemoteInner(watchId: string): Promise<void> {
+  private async maybePromoteRemoteInner(watchId: string, gen: number): Promise<void> {
+    if (this.watchGen !== gen) return
     if (this.promotingRemote || !this.hasOutbox()) return
     const hook = this.hook
     if (hook === undefined) return
@@ -270,19 +291,23 @@ export class SessionBinder {
     // SAME view callback — a no-op would leave the phone painting nothing.
     const onEvents0 = this.remoteOnEvents
     this.promotingRemote = true
+    let gen0: number | undefined
     try {
       // Stop spectating FIRST so bot-side folds during binding stay sane.
       // The bind itself is the takeover probe: a host-side owner still
       // driving the session makes it throw SessionAlreadyOwnedError and we
       // fall back to the watch below, retrying on a later poll.
       await this.stopWatchRemote()
+      gen0 = this.watchGen
       await this.bind(watchId)
     } catch {
       this.promotingRemote = false
+      if (gen0 === undefined || this.watchGen !== gen0) return
       try { await this.watchRemoteInner(watchId, onEvents0 ?? (() => {})) } catch { /* log gone */ }
       return
     }
     this.promotingRemote = false
+    if (this.watchGen !== gen0) return
     // Takeover WON: the bind holds the host lease. Finalize through the
     // registered bot hook (store binding, reset run view, drain the outbox
     // into the fresh agent, settle the cards + takeover announce).
@@ -321,11 +346,32 @@ export class SessionBinder {
     return this.runExclusive(() => this.watchRemoteInner(sessionId, onEvents))
   }
 
-  private async watchRemoteInner(
+  private watchRemoteInner(
     sessionId: string,
     onEvents: (events: Array<Record<string, unknown>>) => void,
   ): Promise<void> {
-    await this.stopWatchRemote()
+    const body = this.watchRemoteBody(sessionId, onEvents)
+    this.watchInFlight = body
+    const clear = (): void => {
+      if (this.watchInFlight === body) this.watchInFlight = undefined
+    }
+    body.then(clear, clear)
+    return body
+  }
+
+  /**
+   * The watch body proper. Every await below is a window where detach() or
+   * dispose() may invalidate the watch; after each one the generation check
+   * makes the body return (resolve, not throw) instead of installing timers
+   * for a watch nobody will stop. No await sits between tail.start() and
+   * startPromotePoll, so an invalidation cannot slip between the two.
+   */
+  private async watchRemoteBody(
+    sessionId: string,
+    onEvents: (events: Array<Record<string, unknown>>) => void,
+  ): Promise<void> {
+    this.invalidateWatch()
+    const gen = this.watchGen
     // Kept for the promote-failure re-watch (same view, not a blank one).
     this.remoteOnEvents = onEvents
     // The watched id — the queue arm (queueRemoteFollowup) and the explicit
@@ -334,6 +380,7 @@ export class SessionBinder {
     // the dead channel was missing.
     this.remoteWatchId = sessionId
     const cwd = await this.headerCwdOf(sessionId)
+    if (gen !== this.watchGen) return
     if (cwd === undefined) throw new Error(`cannot locate the log of ${sessionId} for read-only viewing`)
     this.sessionId = sessionId
     const dir = join(sessionLogRoot(), projectKeyFor(cwd), sessionId)
@@ -347,12 +394,14 @@ export class SessionBinder {
       const candidate = join(dir, name)
       try {
         await stat(candidate)
+        if (gen !== this.watchGen) return
         file = candidate
         break
       } catch {
         // Not this name — try the next one.
       }
     }
+    if (gen !== this.watchGen) return
     const tail = new RemoteSessionTail(file, {
       onEvents: list => {
         if (this.remoteTail !== tail) return
@@ -361,17 +410,64 @@ export class SessionBinder {
     }, this.viewerOptions)
     this.remoteTail = tail
     await tail.tickOnce() // deterministic backfill of stored history
+    if (gen !== this.watchGen) return
     tail.start()
     if (this.hasOutbox()) this.startPromotePoll(sessionId)
   }
 
-  private async stopWatchRemote(): Promise<void> {
+  /**
+   * Synchronous, idempotent invalidation of the current watch: bump the
+   * generation so an in-flight body or retry notices at its next checkpoint,
+   * then tear down the tail and timers. Callable from any context.
+   */
+  private invalidateWatch(): void {
+    this.watchGen += 1
     this.stopPromotePoll()
     this.remoteWatchId = undefined
     this.remoteOnEvents = undefined
     if (this.remoteTail === undefined) return
     this.remoteTail.stop()
     this.remoteTail = undefined
+  }
+
+  /**
+   * Invalidate the watch and wait for an in-flight body to settle — it exits
+   * at its next checkpoint, but without waiting it would re-install timers
+   * after we return. The second invalidation covers anything the body left
+   * behind, and only runs when the generation is unchanged so a watch started
+   * during the wait is not torn down. Never call this from inside the watch
+   * body: it would await itself.
+   *
+   * The wait is bounded by stopWatchTimeoutMs: a timeout returns without
+   * guaranteeing the body finished, relying on the generation checks inside
+   * the body to keep it from installing timers or touching the next watch.
+   * On timeout the reference is dropped so later teardowns do not wait for it
+   * again; the body's generation checks keep it from installing timers.
+   */
+  private async stopWatchRemote(): Promise<void> {
+    this.invalidateWatch()
+    const gen = this.watchGen
+    const inflight = this.watchInFlight
+    if (inflight !== undefined) {
+      let timer: ReturnType<typeof setTimeout> | undefined
+      let timedOut = false
+      try {
+        await Promise.race([
+          inflight.catch(() => undefined),
+          new Promise<void>(resolve => {
+            timer = timerTimeout(() => {
+              timedOut = true
+              resolve()
+            }, this.stopWatchTimeoutMs)
+            timer.unref()
+          }),
+        ])
+      } finally {
+        if (timer !== undefined) clearTimerTimeout(timer)
+      }
+      if (timedOut && this.watchInFlight === inflight) this.watchInFlight = undefined
+    }
+    if (this.watchGen === gen) this.invalidateWatch()
   }
 
   /** The persisted header for a session id — best-effort (absent = undefined). */
@@ -700,7 +796,16 @@ export class SessionBinder {
     // the watched session is the takeover; anything else is a switch away.
     // No-op when no watch is active.
     const watchTarget = this.remoteWatchId
-    await this.stopWatchRemote()
+    // A promote retry stops the watch before its bind probe; with nothing
+    // left to stop, skip the redundant invalidation so the retry's saved
+    // generation (maybePromoteRemoteInner's gen0) stays comparable.
+    if (watchTarget !== undefined
+      || this.remoteTail !== undefined
+      || this.remoteOnEvents !== undefined
+      || this.promoteTimer !== undefined
+      || this.watchInFlight !== undefined) {
+      await this.stopWatchRemote()
+    }
     // Queued follow-ups address the WATCHED session: switching to a different
     // one strands them — drop (the count rides back to the caller's announce)
     // instead of leaking them into an unrelated session later.
