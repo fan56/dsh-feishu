@@ -22,6 +22,11 @@ Release candidate for 0.32.0, published to the npm `next` tag. Same changes as 0
 
 ### Fixed
 - Upgrading from the desktop App no longer rewrites the profile with another pnpm's store, which previously made the App's plugin manager report `ERR_PNPM_UNEXPECTED_STORE`.
+## [0.31.1] - 2026-12-28
+
+### Fixed
+- **Read-only watch teardown no longer races an in-flight promote retry.** Unloading or hot-reloading the plugin now fully clears the watched session's promote retry: a teardown that lands inside one of the watch body's awaits (header lookup, file stat, backfill tick) is no longer missed, so no promote-polling or log-polling timers are re-installed after `detach()`/`dispose()`. `bind` and `createNew` that hit an in-flight retry now abort it first (awaiting the body to settle) before binding.
+- A promote that completes while the session is being detached, recreated via `/new`, or the plugin is being unloaded no longer runs the callback — it never writes back the binding or drains queued messages.
 
 ## [0.31.0] - 2026-12-27
 
