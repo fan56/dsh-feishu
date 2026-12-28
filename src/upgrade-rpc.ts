@@ -1,8 +1,9 @@
 /**
  * Standalone host-side upgrade route for the settings page's version chip.
- * Modelled on @aiwayds/dsh-orchestrator's `upgrade-rpc`: `check` compares the
- * installed version against npmjs `latest`; `run` upgrades this package's pin
- * inside the profile directory with pnpm.
+ * `check` compares the installed version against npmjs `latest`; `run`
+ * delegates the upgrade to the host's plugin manager (`updateBundle`), which
+ * uses the pnpm configured for this profile and performs its own version,
+ * compatibility, rollback and reload handling.
  *
  * NOTE: the live plugin registers `/api/feishu/upgrade` through panel-rpc.ts
  * (delegating to `deps.upgrade`). This module is the ALTERNATIVE standalone
@@ -10,21 +11,24 @@
  * path is never registered twice. It is exported for hosts that want the
  * self-contained route + envelope instead of the panel-rpc delegation.
  *
- * The registry is pinned to registry.npmjs.org: mirrors lag, so "is there an
- * update" must come from the source of truth, and the upgrade pins the target
- * version explicitly so a lagging mirror can never satisfy it silently.
+ * The check asks npmjs first (mirrors lag, so "is there an update" must come
+ * from the source of truth) and the upgrade asks npmjs first as well; the host
+ * may fall back to its configured registries. The target version is still
+ * passed explicitly so a lagging mirror can never satisfy it silently.
  *
  * Guards on `run`, in order: exact semver strictly newer than installed, a
- * profile directory, `node_modules/.modules.yaml` from a pnpm layout, a
- * resolvable pnpm binary, and a single-flight `running` flag.
+ * host plugin manager exposing `updateBundle`, and a single-flight `running`
+ * flag.
  *
  * @module @aiwayds/dsh-feishu/upgrade-rpc
  */
 
-import { spawn } from 'node:child_process'
-import { existsSync, readFileSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { parseClientRequest } from './panel-rpc.ts'
+import { UpgradeRpcError } from './upgrade-error.ts'
+
+export { UpgradeRpcError }
 
 /** Exact path of the standalone upgrade endpoint. */
 export const UPGRADE_API_PATH = '/api/feishu/upgrade'
@@ -35,13 +39,8 @@ export const PACKAGE_NAME = '@aiwayds/dsh-feishu'
 /** dist-tags is tiny; the full packument is megabytes. */
 export const DIST_TAGS_URL = 'https://registry.npmjs.org/-/package/@aiwayds%2fdsh-feishu/dist-tags'
 const CHECK_TIMEOUT_MS = 8000
-const RUN_TIMEOUT_MS = 10 * 60 * 1000
-/** `.modules.yaml` must say the tree was laid out by a pnpm@… implementation. */
-export const EXPECTED_PACKAGE_MANAGER_PREFIX = 'pnpm@'
 /** Upgrade targets are exact versions (optional prerelease/build), never ranges/tags. */
 export const TARGET_PATTERN = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/
-const FALLBACK_PNPM_PATH = '/opt/homebrew/bin/pnpm'
-const STDERR_TAIL_CHARS = 400
 
 /** What `check` answers: installed version, npmjs latest, and the comparison. */
 export interface UpgradeCheckReply {
@@ -50,9 +49,11 @@ export interface UpgradeCheckReply {
   updateAvailable: boolean
 }
 
-/** What `run` answers after a successful, verified upgrade. */
+/** What `run` answers after a successful upgrade. */
 export interface UpgradeRunReply {
   version: string
+  application: 'applied' | 'restart-required'
+  restartReason?: string
 }
 
 /**
@@ -111,71 +112,160 @@ export function installedVersionOf(moduleUrl: string): string {
   }
 }
 
-/** Every failure from check/run carries a short machine-readable code. */
-export class UpgradeRpcError extends Error {
-  readonly code: string
-  constructor(code: string, message: string) {
-    super(message)
-    this.name = 'UpgradeRpcError'
-    this.code = code
-  }
-}
-
 /** The context slice this module reads; every service is optional. */
 export interface UpgradeContext {
-  get(name: 'profileContext'): { dir?: unknown } | undefined
   get(name: string): unknown
   logger?: { warn?(format: string, ...args: unknown[]): void }
 }
 
-/** Minimal spawned-process surface, matching child_process closely enough to stub. */
-export interface SpawnedProcess {
-  stdout: { on(event: 'data', listener: (chunk: Buffer | string) => void): void }
-  stderr: { on(event: 'data', listener: (chunk: Buffer | string) => void): void }
-  once(event: 'error', listener: (error: Error) => void): void
-  on(event: 'close', listener: (code: number | null, signal: NodeJS.Signals | null) => void): void
-  kill(signal?: NodeJS.Signals | number): boolean
+/** Local structural type for the host plugin manager; never imported from the host. */
+export interface PluginManagerLike {
+  updateBundle(name: string, version: string, options?: { registry?: string }): Promise<unknown>
 }
-
-export type SpawnLike = (command: string, args: readonly string[], options: { cwd: string }) => SpawnedProcess
 
 export interface UpgradeServiceOptions {
   checkTimeoutMs?: number
-  runTimeoutMs?: number
+}
+
+/** UI language for upgrade-stage messages; anything else falls back to English. */
+export type UpgradeLocale = 'zh' | 'en'
+
+/** User-facing upgrade-stage copy, one entry per failure/success branch. */
+export const UPGRADE_MESSAGES = {
+  invalid_target: {
+    zh: '目标版本必须是比当前更新的精确版本号',
+    en: 'The target must be an exact version newer than the installed one',
+  },
+  manager_missing: {
+    zh: '当前宿主没有提供插件管理器，请到插件页升级',
+    en: 'This host provides no plugin manager; upgrade from the Plugins page',
+  },
+  manager_no_update: {
+    zh: '当前宿主的插件管理器不支持升级，请到插件页操作',
+    en: "This host's plugin manager cannot upgrade; use the Plugins page",
+  },
+  in_progress: {
+    zh: '升级正在进行中',
+    en: 'An upgrade is already in progress',
+  },
+  host_rejected: {
+    zh: '宿主拒绝了这次升级：{reason}',
+    en: 'The host refused this upgrade: {reason}',
+  },
+  host_threw: {
+    zh: '升级失败：{reason}',
+    en: 'The upgrade failed: {reason}',
+  },
+  unrecognized: {
+    zh: '升级失败：宿主返回了无法识别的结果',
+    en: 'The upgrade failed: the host returned an unrecognized result',
+  },
+  unrecognized_value: {
+    zh: '升级失败：宿主返回了无法识别的结果（{value}）',
+    en: 'The upgrade failed: the host returned an unrecognized result ({value})',
+  },
+  cancelled: {
+    zh: '升级被取消，插件可能已被停用。请到插件页检查后重试。',
+    en: 'The upgrade was cancelled and the plugin may be disabled. Check the Plugins page and try again.',
+  },
+  remove_failed: {
+    zh: '升级在停用旧版本时失败，插件已被停用。请到插件页重新启用或重新安装。原因：{reason}',
+    en: 'The upgrade failed while disabling the old version, and the plugin is now disabled. Re-enable or reinstall it from the Plugins page. Reason: {reason}',
+  },
+  install_failed_restored: {
+    zh: '安装新版本失败，已恢复到原版本。原因：{reason}',
+    en: 'Installing the new version failed; the previous version was restored. Reason: {reason}',
+  },
+  install_failed_restored_restart: {
+    zh: '安装新版本失败，已恢复到原版本，重启后生效。原因：{reason}',
+    en: 'Installing the new version failed; the previous version was restored and takes effect after a restart. Reason: {reason}',
+  },
+  install_failed_unrecovered: {
+    zh: '安装新版本失败，原版本也未能恢复。请到插件页重新安装。原因：{reason}',
+    en: 'Installing the new version failed and the previous version could not be restored. Reinstall it from the Plugins page. Reason: {reason}',
+  },
+  install_failed: {
+    zh: '安装新版本失败。原因：{reason}',
+    en: 'Installing the new version failed. Reason: {reason}',
+  },
+} as const
+
+export type UpgradeMessageKey = keyof typeof UPGRADE_MESSAGES
+
+const HOST_ERROR_REASONS: Record<string, { zh: string; en: string }> = {
+  'incompatible-version': {
+    zh: '与当前 dsh 版本不兼容',
+    en: 'incompatible with the current dsh version',
+  },
+  'unsupported-platform': {
+    zh: '不支持当前平台',
+    en: 'not supported on this platform',
+  },
+  'not-bundle': {
+    zh: '该版本不是可安装的插件包',
+    en: 'that version is not an installable plugin bundle',
+  },
+  'invalid-spec': {
+    zh: '该安装来源不支持升级',
+    en: 'this install source cannot be upgraded',
+  },
+  'not-found': {
+    zh: '版本不存在',
+    en: 'version not found',
+  },
+  'operation-error': {
+    zh: '查询或安装失败',
+    en: 'the registry or install operation failed',
+  },
+}
+
+function normalizeLocale(value: unknown): UpgradeLocale {
+  return value === 'zh' ? 'zh' : 'en'
+}
+
+/** Render one table entry, substituting `{name}` placeholders from params. */
+export function upgradeMessage(
+  locale: UpgradeLocale | string | undefined,
+  key: UpgradeMessageKey,
+  params: Record<string, string> = {},
+): string {
+  const entry = UPGRADE_MESSAGES[key]
+  const template = normalizeLocale(locale) === 'zh' ? entry.zh : entry.en
+  return template.replace(/\{([a-z_]+)\}/g, (match, name: string) => params[name] ?? match)
+}
+
+function hostReasonOf(code: string, locale: UpgradeLocale): string {
+  const known = HOST_ERROR_REASONS[code]
+  if (known !== undefined) return locale === 'zh' ? known.zh : known.en
+  return locale === 'zh' ? `宿主错误 ${code}` : `host error ${code}`
 }
 
 /**
  * The service behind the upgrade endpoint. Plain class (not a cordis Service):
- * every ambient dependency (fetch, spawn, existsSync) arrives through the
+ * every ambient dependency (fetch, plugin manager) arrives through the
  * constructor so tests can stub it. check/run throw UpgradeRpcError on failure;
  * the route handler wraps that into the error envelope.
  */
 export class UpgradeService {
   private readonly ctx: UpgradeContext
   private readonly fetchImpl: typeof fetch
-  private readonly spawnImpl: SpawnLike
-  private readonly existsImpl: (path: string) => boolean
-  private readonly env: NodeJS.ProcessEnv
   private readonly moduleUrl: string
   private readonly options: UpgradeServiceOptions
+  private readonly managerOf: () => unknown
   /** One upgrade at a time, process-wide. */
   private running = false
 
   constructor(
     ctx: UpgradeContext,
     fetchImpl: typeof fetch = fetch,
-    spawnImpl: SpawnLike = spawn as unknown as SpawnLike,
-    existsImpl: (path: string) => boolean = existsSync,
-    env: NodeJS.ProcessEnv = process.env,
     moduleUrl: string = import.meta.url,
+    managerOf: () => unknown = () => ctx.get('pluginManager'),
     options: UpgradeServiceOptions = {},
   ) {
     this.ctx = ctx
     this.fetchImpl = fetchImpl
-    this.spawnImpl = spawnImpl
-    this.existsImpl = existsImpl
-    this.env = env
     this.moduleUrl = moduleUrl
+    this.managerOf = managerOf
     this.options = options
   }
 
@@ -205,109 +295,233 @@ export class UpgradeService {
     return { current, latest, updateAvailable: isNewerVersion(latest, current) }
   }
 
-  /** Guarded upgrade of this package inside the profile directory. */
-  async run(target: string): Promise<UpgradeRunReply> {
-    const version = typeof target === 'string' && versionOf(target) !== undefined ? target.trim() : undefined
-    if (version === undefined || !TARGET_PATTERN.test(version)) {
-      throw new UpgradeRpcError('invalid_target', `target must be an exact semver, got ${JSON.stringify(target)}`)
-    }
+  /** Guarded upgrade of this package through the host plugin manager. */
+  async run(target: string, locale: UpgradeLocale = 'en'): Promise<UpgradeRunReply> {
+    const lang = normalizeLocale(locale)
+    const version = exactVersionOf(target)
+    if (version === undefined) throw new UpgradeRpcError('invalid_target', upgradeMessage(lang, 'invalid_target'))
     const current = installedVersionOf(this.moduleUrl)
     if (current === '' || !isNewerVersion(version, current)) {
-      throw new UpgradeRpcError('invalid_target', `target ${version} is not newer than the installed ${current}`)
+      throw new UpgradeRpcError('invalid_target', upgradeMessage(lang, 'invalid_target'))
     }
-    const profileDir = profileDirOf(this.ctx)
-    if (profileDir === undefined) throw new UpgradeRpcError('no_profile', 'no profileContext directory')
-    const modulesYaml = `${profileDir}/node_modules/.modules.yaml`
-    if (!this.existsImpl(modulesYaml)) {
-      throw new UpgradeRpcError('not_pnpm_profile', `${modulesYaml} is missing; the profile was not laid out by pnpm`)
-    }
-    let packageManager = ''
+    let manager: unknown
     try {
-      packageManager = packageManagerOf(readFileSync(modulesYaml, 'utf8'))
+      manager = this.managerOf()
     } catch {
-      throw new UpgradeRpcError('not_pnpm_profile', `${modulesYaml} is unreadable`)
+      throw new UpgradeRpcError('host_manager_unavailable', upgradeMessage(lang, 'manager_missing'))
     }
-    if (!packageManager.startsWith(EXPECTED_PACKAGE_MANAGER_PREFIX)) {
-      throw new UpgradeRpcError(
-        'package_manager_mismatch',
-        `profile expects ${packageManager || 'an unknown package manager'}, this upgrade requires ${EXPECTED_PACKAGE_MANAGER_PREFIX}…`,
-      )
+    if (manager === null || typeof manager !== 'object') {
+      throw new UpgradeRpcError('host_manager_unavailable', upgradeMessage(lang, 'manager_missing'))
     }
-    const pnpm = resolvePnpmCommand(this.env, this.existsImpl)
-    if (this.running) throw new UpgradeRpcError('upgrade_in_progress', 'an upgrade is already running')
+    const updateBundle = (manager as { updateBundle?: unknown }).updateBundle
+    if (typeof updateBundle !== 'function') {
+      throw new UpgradeRpcError('host_manager_unavailable', upgradeMessage(lang, 'manager_no_update'))
+    }
+    if (this.running) throw new UpgradeRpcError('upgrade_in_progress', upgradeMessage(lang, 'in_progress'))
     this.running = true
     try {
-      const code = await this.execPnpm(pnpm, version, profileDir)
-      if (code !== 0) {
-        throw new UpgradeRpcError('upgrade_failed', `pnpm exited with ${code === null ? 'no code' : `code ${code}`}`)
+      let reply: unknown
+      try {
+        reply = await (updateBundle as PluginManagerLike['updateBundle']).call(manager, PACKAGE_NAME, version, {
+          registry: 'https://registry.npmjs.org',
+        })
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : String(error)
+        throw new UpgradeRpcError('upgrade_failed', upgradeMessage(lang, 'host_threw', { reason }))
       }
-      const installed = readInstalledVersion(profileDir)
-      if (installed === '') {
-        throw new UpgradeRpcError('upgrade_failed', 'pnpm succeeded but the installed package is unreadable')
-      }
-      if (installed !== version) {
-        throw new UpgradeRpcError('verify_failed', `pnpm installed ${installed}, expected ${version}`)
-      }
-      return { version: installed }
+      return interpretUpdateReply(reply, version, lang)
     } finally {
       this.running = false
     }
   }
-
-  /** Spawn pnpm add and settle with the exit code; 10 minutes, then SIGTERM. */
-  private execPnpm(pnpm: string, version: string, profileDir: string): Promise<number> {
-    return new Promise((resolve, reject) => {
-      const child = this.spawnImpl(
-        pnpm,
-        ['add', `${PACKAGE_NAME}@${version}`, '--registry=https://registry.npmjs.org'],
-        { cwd: profileDir },
-      )
-      let stderrTail = ''
-      // NOT unref'd: the timer must stay referenced until close/timeout settles
-      // the promise (node:test fails a pending loop).
-      const timer = setTimeout(() => {
-        try { child.kill('SIGTERM') } catch { /* already gone */ }
-        reject(new UpgradeRpcError('upgrade_timeout', 'pnpm did not finish within the time budget'))
-      }, this.options.runTimeoutMs ?? RUN_TIMEOUT_MS)
-      child.stdout.on('data', () => { /* drained; never let the pipe back up */ })
-      child.stderr.on('data', chunk => {
-        stderrTail = `${stderrTail}${String(chunk)}`.slice(-STDERR_TAIL_CHARS)
-      })
-      child.once('error', error => {
-        clearTimeout(timer)
-        reject(new UpgradeRpcError('upgrade_failed', error.message))
-      })
-      child.on('close', code => {
-        clearTimeout(timer)
-        if (code === 0) resolve(code)
-        else reject(new UpgradeRpcError('upgrade_failed', `pnpm failed: ${stderrTail !== '' ? stderrTail : `exit ${code === null ? 'unknown' : code}`}`))
-      })
-    })
-  }
 }
 
-/** `{ "packageManager": "pnpm@…" }` out of .modules.yaml's JSON-flavoured text. */
-export function packageManagerOf(text: string): string {
-  const match = /"packageManager"\s*:\s*"([^"]+)"/.exec(text)
-  return match === null ? '' : match[1]
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
 }
 
-/** PNPM_PATH → /opt/homebrew/bin/pnpm → bare `pnpm` (resolved over PATH). */
-export function resolvePnpmCommand(env: NodeJS.ProcessEnv = process.env, exists: (path: string) => boolean = existsSync): string {
-  const override = typeof env.PNPM_PATH === 'string' ? env.PNPM_PATH.trim() : ''
-  if (override !== '') return override
-  if (exists(FALLBACK_PNPM_PATH)) return FALLBACK_PNPM_PATH
-  return 'pnpm'
+function exactVersionOf(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined
+  const trimmed = value.trim()
+  if (!TARGET_PATTERN.test(trimmed)) return undefined
+  return versionOf(trimmed) === undefined ? undefined : trimmed
 }
 
-function profileDirOf(ctx: UpgradeContext): string | undefined {
-  let profile: { dir?: unknown } | undefined
+function displayValue(value: unknown): string {
+  if (typeof value === 'string') return value
   try {
-    profile = ctx.get('profileContext')
+    const json = JSON.stringify(value)
+    return json === undefined ? String(value) : json
   } catch {
-    return undefined
+    return String(value)
   }
-  return profile !== undefined && typeof profile.dir === 'string' && profile.dir !== '' ? profile.dir : undefined
+}
+
+function codesOfDiagnostic(diagnostic: unknown): string[] {
+  if (typeof diagnostic !== 'string') return []
+  const matches = diagnostic.match(/\b(?:ERR_[A-Z0-9_]+|E\d{3})\b/g)
+  if (matches === null) return []
+  const unique: string[] = []
+  for (const match of matches) {
+    if (!unique.includes(match)) unique.push(match)
+    if (unique.length === 5) break
+  }
+  return unique
+}
+
+function withCodes(reason: string, codes: string[]): string {
+  return codes.length === 0 ? reason : `${reason}（${codes.join(' ')}）`
+}
+
+function incompatibleLineOf(item: unknown, locale: UpgradeLocale): string | undefined {
+  if (!isRecord(item)) return undefined
+  const name = typeof item.name === 'string' ? item.name : ''
+  if (name === '') return undefined
+  const version = typeof item.version === 'string' ? item.version : ''
+  const head = version === '' ? name : `${name}@${version}`
+  const rawRequirements = isRecord(item.requirements) ? item.requirements : {}
+  const requirements = Object.entries(rawRequirements)
+    .filter(([, requirement]) => typeof requirement === 'string' && requirement !== '')
+    .map(([key, requirement]) => `${key} ${String(requirement)}`)
+  if (requirements.length === 0) {
+    return locale === 'zh'
+      ? `${head} 不满足当前 dsh 版本要求`
+      : `${head} does not meet the current dsh version requirements`
+  }
+  return locale === 'zh'
+    ? `${head} 不满足要求：${requirements.join('；')}`
+    : `${head} does not meet: ${requirements.join('; ')}`
+}
+
+function checkReasonOf(
+  error: Record<string, unknown>,
+  locale: UpgradeLocale,
+  code: string,
+  codes: string[],
+): string {
+  let reason = hostReasonOf(code, locale)
+  const separator = locale === 'zh' ? '；' : '; '
+  const lines = Array.isArray(error.incompatible)
+    ? error.incompatible
+      .map(item => incompatibleLineOf(item, locale))
+      .filter((line): line is string => line !== undefined)
+    : []
+  const platforms = Array.isArray(error.platforms)
+    ? error.platforms.filter((platform): platform is string => typeof platform === 'string')
+    : []
+  if (lines.length > 0) {
+    reason = `${reason}${locale === 'zh' ? '：' : ': '}${lines.join(separator)}`
+  } else if (platforms.length > 0) {
+    const platformText = locale === 'zh'
+      ? `仅支持以下平台：${platforms.join('、')}`
+      : `Supported platforms: ${platforms.join(', ')}`
+    reason = `${reason}${locale === 'zh' ? '：' : ': '}${platformText}`
+  }
+  return withCodes(reason, codes)
+}
+
+function failureFieldsOf(error: Record<string, unknown>): {
+  code?: string
+  codes: string[]
+  incompatible?: unknown[]
+  platforms?: string[]
+} {
+  const fields: {
+    code?: string
+    codes: string[]
+    incompatible?: unknown[]
+    platforms?: string[]
+  } = { codes: codesOfDiagnostic(error.diagnostic) }
+  if (typeof error.code === 'string' && error.code !== '') fields.code = error.code
+  if (Array.isArray(error.incompatible)) fields.incompatible = error.incompatible
+  if (Array.isArray(error.platforms)) {
+    const platforms = error.platforms.filter((platform): platform is string => typeof platform === 'string')
+    if (platforms.length > 0) fields.platforms = platforms
+  }
+  return fields
+}
+
+/**
+ * Interpret the host plugin manager's `updateBundle` reply. Pure: only reads
+ * its inputs and only ever throws UpgradeRpcError.
+ */
+export function interpretUpdateReply(reply: unknown, target: string, locale: UpgradeLocale = 'en'): UpgradeRunReply {
+  const lang = normalizeLocale(locale)
+  try {
+    if (!isRecord(reply) || !isRecord(reply.result)) {
+      throw new UpgradeRpcError('upgrade_failed', upgradeMessage(lang, 'unrecognized'))
+    }
+    const step = reply.step
+    if (step !== 'check' && step !== 'remove' && step !== 'install') {
+      throw new UpgradeRpcError('upgrade_failed', upgradeMessage(lang, 'unrecognized'))
+    }
+    const result = reply.result
+    const application = result.application
+    if (application === 'applied' || application === 'restart-required') {
+      if (step !== 'install') {
+        throw new UpgradeRpcError('upgrade_failed', upgradeMessage(lang, 'unrecognized'))
+      }
+      const reported = exactVersionOf(result.version)
+      const fallbackTarget = exactVersionOf(target)
+      const version = reported ?? fallbackTarget ?? target
+      if (application === 'restart-required' && typeof result.restartReason === 'string') {
+        return { version, application, restartReason: result.restartReason }
+      }
+      return { version, application }
+    }
+    const resultError = isRecord(result.error) ? result.error : {}
+    const failure = failureFieldsOf(resultError)
+    if (application === 'failed') {
+      const code = failure.code ?? 'unknown'
+      if (step === 'check') {
+        const reason = checkReasonOf(resultError, lang, code, failure.codes)
+        const details: Record<string, unknown> = { step: 'check' }
+        if (failure.code !== undefined) details.code = failure.code
+        if (failure.incompatible !== undefined) details.incompatible = failure.incompatible
+        if (failure.platforms !== undefined) details.platforms = failure.platforms
+        if (failure.codes.length > 0) details.codes = failure.codes
+        throw new UpgradeRpcError('host_rejected', upgradeMessage(lang, 'host_rejected', { reason }), details)
+      }
+      const reason = withCodes(code, failure.codes)
+      if (step === 'remove') {
+        const details: Record<string, unknown> = { step: 'remove' }
+        if (failure.code !== undefined) details.code = failure.code
+        if (failure.codes.length > 0) details.codes = failure.codes
+        throw new UpgradeRpcError('upgrade_failed', upgradeMessage(lang, 'remove_failed', { reason }), details)
+      }
+      const rawRestore = reply.restore
+      let key: UpgradeMessageKey = 'install_failed'
+      let restoreSummary: Record<string, unknown> | undefined
+      if (isRecord(rawRestore)) {
+        const restoreApplication = typeof rawRestore.application === 'string' && rawRestore.application !== ''
+          ? rawRestore.application
+          : 'unknown'
+        restoreSummary = { application: restoreApplication }
+        const restoreError = isRecord(rawRestore.error) ? rawRestore.error : {}
+        if (typeof restoreError.code === 'string' && restoreError.code !== '') {
+          restoreSummary.code = restoreError.code
+        }
+        if (restoreApplication === 'applied') key = 'install_failed_restored'
+        else if (restoreApplication === 'restart-required') key = 'install_failed_restored_restart'
+        else key = 'install_failed_unrecovered'
+      }
+      const details: Record<string, unknown> = { step: 'install' }
+      if (failure.code !== undefined) details.code = failure.code
+      if (failure.codes.length > 0) details.codes = failure.codes
+      if (restoreSummary !== undefined) details.restore = restoreSummary
+      throw new UpgradeRpcError('upgrade_failed', upgradeMessage(lang, key, { reason }), details)
+    }
+    if (application === 'cancelled') {
+      const details: Record<string, unknown> = { step }
+      if (failure.code !== undefined) details.code = failure.code
+      throw new UpgradeRpcError('upgrade_cancelled', upgradeMessage(lang, 'cancelled'), details)
+    }
+    const value = displayValue(application).slice(0, 80)
+    throw new UpgradeRpcError('upgrade_failed', upgradeMessage(lang, 'unrecognized_value', { value }))
+  } catch (error) {
+    if (error instanceof UpgradeRpcError) throw error
+    throw new UpgradeRpcError('upgrade_failed', upgradeMessage(lang, 'unrecognized'))
+  }
 }
 
 function distTagLatestOf(tags: unknown): string {
@@ -316,34 +530,20 @@ function distTagLatestOf(tags: unknown): string {
   return typeof latest === 'string' ? latest : ''
 }
 
-function readInstalledVersion(profileDir: string): string {
-  try {
-    const raw = readFileSync(`${profileDir}/node_modules/${PACKAGE_NAME}/package.json`, 'utf8')
-    const parsed: unknown = JSON.parse(raw)
-    return parsed !== null && typeof parsed === 'object' && typeof (parsed as { version?: unknown }).version === 'string'
-      ? (parsed as { version: string }).version
-      : ''
-  } catch {
-    return ''
-  }
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value)
-}
-
 /** `{action:'check'}` or `{action:'run', target:'<semver>'}`, nothing else. */
-function actionOfPayload(payload: unknown): { action: 'check' } | { action: 'run'; target: string } {
+function actionOfPayload(payload: unknown): { action: 'check' } | { action: 'run'; target: string; locale: UpgradeLocale } {
   if (!isRecord(payload)) throw new UpgradeRpcError('invalid_input', 'payload must be an object')
   for (const key of Object.keys(payload)) {
-    if (key !== 'action' && key !== 'target') throw new UpgradeRpcError('invalid_input', `unknown parameter: ${key}`)
+    if (key !== 'action' && key !== 'target' && key !== 'locale') {
+      throw new UpgradeRpcError('invalid_input', `unknown parameter: ${key}`)
+    }
   }
   if (payload.action === 'check' && payload.target === undefined) return { action: 'check' }
   if (payload.action === 'run') {
     if (typeof payload.target !== 'string' || payload.target.trim() === '') {
       throw new UpgradeRpcError('invalid_input', 'run needs a target version')
     }
-    return { action: 'run', target: payload.target.trim() }
+    return { action: 'run', target: payload.target.trim(), locale: normalizeLocale(payload.locale) }
   }
   throw new UpgradeRpcError('invalid_input', 'action must be "check" or "run"')
 }
@@ -385,15 +585,17 @@ export function registerUpgradeRpc(ctx: {
         rpcId = envelope.data.rpcId
         request.signal.throwIfAborted()
         const action = actionOfPayload(envelope.data.payload)
-        const value = action.action === 'check' ? await service.check() : await service.run(action.target)
+        const value = action.action === 'check' ? await service.check() : await service.run(action.target, action.locale)
         return Response.json({ type: 'server-response', rpcId, result: { ok: true, value } })
       } catch (error) {
-        const code = error instanceof UpgradeRpcError ? error.code : 'io_error'
+        const record = error !== null && typeof error === 'object' ? error as { code?: unknown; message?: unknown; details?: unknown } : undefined
+        const code = record !== undefined && typeof record.code === 'string' ? record.code : 'io_error'
         const message = error instanceof Error ? error.message : String(error)
+        const details = record !== undefined && isRecord(record.details) ? record.details : {}
         return Response.json({
           type: 'server-response',
           rpcId,
-          result: { ok: false, error: { code, message, details: {} } },
+          result: { ok: false, error: { code, message, details } },
         })
       }
     },

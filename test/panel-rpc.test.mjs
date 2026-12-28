@@ -28,6 +28,7 @@ import {
   parseClientRequestFallback,
   registerPanelRpc,
 } from '../lib/panel-rpc.js'
+import { UpgradeRpcError } from '../lib/upgrade-error.js'
 
 /** A fake connection capturing registered routes. */
 function fakeConnection() {
@@ -78,8 +79,10 @@ function fakeDeps(overrides = {}) {
         calls.editConfig.push({ entry: receivedEntry, change })
         state.config = change(state.config)
       },
-      upgrade: async (action, target) => {
-        calls.upgrade.push({ action, target })
+      upgrade: async (action, target, locale) => {
+        const call = { action, target }
+        if (locale !== undefined) call.locale = locale
+        calls.upgrade.push(call)
         return { delegated: true, action, target: target ?? null }
       },
       unbind: async () => {
@@ -448,4 +451,82 @@ test('panel-rpc: upgrade rejects bad actions/targets/extra keys and a missing se
     await callEndpoint(connection, 'upgrade', { action: 'check' }),
     /upgrade_unavailable/,
   )
+})
+
+test('P1 upgrade handler errors keep UpgradeRpcError code, message, and details', async () => {
+  const { deps } = fakeDeps()
+  deps.upgrade = async () => {
+    throw new UpgradeRpcError('host_rejected', '宿主拒绝了这次升级：engines.dsh >=0.4.0', { step: 'check' })
+  }
+  const connection = fakeConnection()
+  registerPanelRpc({ connection }, deps)
+  const body = await callEndpoint(connection, 'upgrade', { action: 'run', target: '0.23.0' }, 'p1')
+  assert.equal(body.result.ok, false)
+  assert.equal(body.result.error.code, 'host_rejected')
+  assert.equal(body.result.error.message, '宿主拒绝了这次升级：engines.dsh >=0.4.0')
+  assert.deepEqual(body.result.error.details, { step: 'check' })
+})
+
+test('P2 plain errors with a string code stay io_error with empty details', async () => {
+  {
+    const { deps } = fakeDeps()
+    deps.unbind = async () => {
+      throw Object.assign(new Error('boom'), { code: 'ENOENT' })
+    }
+    const connection = fakeConnection()
+    registerPanelRpc({ connection }, deps)
+    const body = await callEndpoint(connection, 'unbind', {}, 'p2a')
+    assert.equal(body.result.ok, false)
+    assert.equal(body.result.error.code, 'io_error')
+    assert.equal(body.result.error.message, 'boom')
+    assert.deepEqual(body.result.error.details, {})
+  }
+  {
+    const { deps } = fakeDeps()
+    deps.upgrade = async () => {
+      const error = new Error('upgrade exploded')
+      error.code = 'upgrade_failed'
+      throw error
+    }
+    const connection = fakeConnection()
+    registerPanelRpc({ connection }, deps)
+    const body = await callEndpoint(connection, 'upgrade', { action: 'run', target: '0.23.0' }, 'p2b')
+    assert.equal(body.result.ok, false)
+    assert.equal(body.result.error.code, 'io_error')
+    assert.equal(body.result.error.message, 'upgrade exploded')
+    assert.deepEqual(body.result.error.details, {})
+  }
+  {
+    const { deps } = fakeDeps()
+    deps.upgrade = async () => {
+      throw { code: 'host_manager_unavailable', message: '当前宿主没有提供插件管理器，请到插件页升级' }
+    }
+    const connection = fakeConnection()
+    registerPanelRpc({ connection }, deps)
+    const body = await callEndpoint(connection, 'upgrade', { action: 'check' }, 'p2c')
+    assert.equal(body.result.ok, false)
+    assert.equal(body.result.error.code, 'io_error')
+    assert.deepEqual(body.result.error.details, {})
+  }
+})
+
+test('P3 upgrade handler forwards locale for run and accepts it without passing undefined when absent', async () => {
+  const { deps, calls } = fakeDeps()
+  const connection = fakeConnection()
+  registerPanelRpc({ connection }, deps)
+  const zh = await callEndpoint(connection, 'upgrade', { action: 'run', target: '0.23.0', locale: 'zh' }, 'p3a')
+  assert.equal(zh.result.ok, true)
+  assert.equal(zh.result.value.action, 'run')
+  const en = await callEndpoint(connection, 'upgrade', { action: 'run', target: '0.23.0', locale: 'en' }, 'p3b')
+  assert.equal(en.result.ok, true)
+  const plain = await callEndpoint(connection, 'upgrade', { action: 'run', target: '0.23.0' }, 'p3c')
+  assert.equal(plain.result.ok, true)
+  const checked = await callEndpoint(connection, 'upgrade', { action: 'check', locale: 'zh' }, 'p3d')
+  assert.equal(checked.result.ok, true)
+  assert.deepEqual(calls.upgrade, [
+    { action: 'run', target: '0.23.0', locale: 'zh' },
+    { action: 'run', target: '0.23.0', locale: 'en' },
+    { action: 'run', target: '0.23.0' },
+    { action: 'check', target: undefined, locale: 'zh' },
+  ])
 })

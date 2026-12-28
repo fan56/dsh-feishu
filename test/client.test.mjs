@@ -252,7 +252,7 @@ const STATUS_VALUE = {
 
 /**
  * Build a fake client ctx (services present, calls recorded).
- * `options`: { status?, statusFails?, formSnapshot?, upgradeCheck?, upgradeRun? }.
+ * `options`: { status?, statusFails?, formSnapshot?, upgradeCheck?, upgradeRun?, upgradeRunError? }.
  */
 function fakeCtx(options = {}) {
   const recorded = {
@@ -305,11 +305,14 @@ function fakeCtx(options = {}) {
       return true
     },
   }
+  const localeState = { active: options.locale ?? 'zh' }
   const ctx = {
     recorded,
     formSource,
     snapshot,
+    localeState,
     locale: {
+      getSnapshot: () => ({ active: localeState.active }),
       register: (ns, dict) => {
         recorded.locale.push(ns)
         recorded.dictionaries[ns] = dict
@@ -371,6 +374,9 @@ function fakeCtx(options = {}) {
           }
           if (method === 'feishu/upgrade') {
             if (payload?.action === 'run') {
+              if (options.upgradeRunError !== undefined) {
+                return { ok: false, error: options.upgradeRunError }
+              }
               return { ok: true, value: options.upgradeRun ?? { version: payload.target } }
             }
             return { ok: true, value: options.upgradeCheck ?? { current: '0.22.0', latest: '0.23.0', updateAvailable: true } }
@@ -785,6 +791,168 @@ test('client: the page calls feishu/upgrade once on mount and shows the upgrade 
   assert.match(text, /v0\.22\.0 → v0\.23\.0/)
   const upgradeButtons = collect(rerendered, (node) => node.type === 'button' && textOf(node).includes('升级'))
   assert.ok(upgradeButtons.length >= 1, 'an upgrade control is rendered')
+})
+
+/** Mount the page, click Upgrade then Confirm, and return the settled tree. */
+async function runUpgradeThroughUi(options) {
+  const { captured } = loadClient()
+  const ctx = fakeCtx(options)
+  const { api, render } = makeReact()
+  captured.registrations[0].factory(() => api).apply(ctx)
+  const Page = ctx.recorded.components.main
+  const actions = ctx.recorded.registrations.find((entry) => entry.name === 'main').inject()
+  const props = {
+    t: translatorOf(ctx), view: 'page', rpc: actions.rpc,
+    currentLocale: actions.currentLocale, formSource: ctx.formSource,
+  }
+  let tree = render(Page, props)
+  await settle(5)
+  tree = render(Page, props)
+  const upgradeButton = collect(tree, (node) => node.type === 'button' && textOf(node) === '升级')[0]
+  assert.ok(upgradeButton, 'an upgrade button is rendered')
+  upgradeButton.props.onClick()
+  tree = render(Page, props)
+  const confirmButton = collect(tree, (node) => node.type === 'button' && textOf(node) === '确认升级')[0]
+  assert.ok(confirmButton, 'a confirm button is rendered')
+  confirmButton.props.onClick()
+  await settle(5)
+  tree = render(Page, props)
+  return { ctx, tree }
+}
+
+test('client: confirming the upgrade sends one run request and the upgrading button is aria-disabled', async () => {
+  const { captured } = loadClient()
+  const ctx = fakeCtx()
+  let release
+  const gate = new Promise((resolve) => { release = resolve })
+  const baseCall = ctx.connection.rpc.call
+  const runs = []
+  ctx.connection.rpc.call = async (api, method, payload) => {
+    if (method === 'feishu/upgrade' && payload?.action === 'run') {
+      runs.push(payload)
+      await gate
+    }
+    return baseCall(api, method, payload)
+  }
+  const { api, render } = makeReact()
+  captured.registrations[0].factory(() => api).apply(ctx)
+  const Page = ctx.recorded.components.main
+  const actions = ctx.recorded.registrations.find((entry) => entry.name === 'main').inject()
+  const props = {
+    t: translatorOf(ctx), view: 'page', rpc: actions.rpc,
+    currentLocale: actions.currentLocale, formSource: ctx.formSource,
+  }
+  let tree = render(Page, props)
+  await settle(5)
+  tree = render(Page, props)
+  const upgradeButton = collect(tree, (node) => node.type === 'button' && textOf(node) === '升级')[0]
+  assert.ok(upgradeButton, 'an upgrade button is rendered')
+  upgradeButton.props.onClick()
+  tree = render(Page, props)
+  const confirmButton = collect(tree, (node) => node.type === 'button' && textOf(node) === '确认升级')[0]
+  assert.ok(confirmButton, 'a confirm button is rendered')
+  confirmButton.props.onClick()
+  await settle(5)
+  tree = render(Page, props)
+  const upgradingButtons = collect(tree, (node) => node.type === 'button' && textOf(node) === '升级中…')
+  assert.equal(upgradingButtons.length, 1, 'the confirm button shows the upgrading label')
+  assert.equal(upgradingButtons[0].props['data-fsr-focus'], 'upgrade-confirm', 'the confirm button stays mounted')
+  assert.equal(upgradingButtons[0].props['aria-disabled'], 'true')
+  upgradingButtons[0].props.onClick()
+  await settle(5)
+  assert.equal(runs.length, 1, 'a second click does not send another request')
+  assert.deepEqual(JSON.parse(JSON.stringify(runs[0])), { action: 'run', target: '0.23.0', locale: 'zh' })
+  release()
+  await settle(5)
+  const runCalls = ctx.recorded.rpc.filter(([, method, payload]) => method === 'feishu/upgrade' && payload?.action === 'run')
+  assert.equal(runCalls.length, 1, 'exactly one run request')
+})
+
+test('client: an applied upgrade shows the applied outcome copy', async () => {
+  const { tree } = await runUpgradeThroughUi({ upgradeRun: { version: '0.23.0', application: 'applied' } })
+  assert.ok(textOf(tree).includes('已升级到 0.23.0，已生效'), `expected applied copy, got ${textOf(tree)}`)
+})
+
+test('client: a restart-required upgrade shows the restart outcome copy', async () => {
+  const { tree } = await runUpgradeThroughUi({ upgradeRun: { version: '0.23.0', application: 'restart-required' } })
+  assert.ok(textOf(tree).includes('已升级到 0.23.0，重启 dsh 后生效'), `expected restart copy, got ${textOf(tree)}`)
+})
+
+test('client: an upgrade failure shows the server message verbatim (no plugin manager)', async () => {
+  const message = '当前宿主没有提供插件管理器，请到插件页升级'
+  const { tree } = await runUpgradeThroughUi({
+    upgradeRunError: { code: 'host_manager_unavailable', message, details: {} },
+  })
+  assert.ok(textOf(tree).includes(message), `expected server message, got ${textOf(tree)}`)
+})
+
+test('client: an upgrade failure shows the server message verbatim (plugin disabled)', async () => {
+  const message = '升级在停用旧版本时失败，插件已被停用。请到插件页重新启用或重新安装。原因：fake deactivate error'
+  const { tree } = await runUpgradeThroughUi({
+    upgradeRunError: { code: 'upgrade_failed', message, details: {} },
+  })
+  assert.ok(textOf(tree).includes('插件已被停用。请到插件页重新启用'), `expected disabled-plugin message, got ${textOf(tree)}`)
+  assert.ok(textOf(tree).includes(message), 'the full server message is shown verbatim')
+})
+
+test('client: upgrade outcome dictionary keys exist and are non-empty in zh and en', () => {
+  const { captured } = loadClient()
+  const ctx = fakeCtx()
+  captured.registrations[0].factory(sandbox_require()).apply(ctx)
+  const dict = ctx.recorded.dictionaries.dshFeishuPanel
+  for (const key of ['upgrading', 'upgraded', 'upgradedApplied', 'upgradeConfirmPrompt']) {
+    for (const lang of ['zh', 'en']) {
+      assert.equal(typeof dict[lang][key], 'string', `${lang}.${key} is a string`)
+      assert.notEqual(dict[lang][key].trim(), '', `${lang}.${key} is non-empty`)
+    }
+  }
+  assert.equal(dict.zh.upgradeConfirmPrompt, '升级到 {version}？')
+  assert.equal(dict.en.upgradeConfirmPrompt, 'Upgrade to {version}?')
+})
+
+test('client: upgrade run payload carries the active interface locale', async () => {
+  const zh = await runUpgradeThroughUi({})
+  const zhRun = zh.ctx.recorded.rpc.find(([, method, payload]) => method === 'feishu/upgrade' && payload?.action === 'run')
+  assert.equal(zhRun[2].locale, 'zh', 'zh interface sends zh')
+
+  const en = await runUpgradeThroughUi({ locale: 'en' })
+  const enRun = en.ctx.recorded.rpc.find(([, method, payload]) => method === 'feishu/upgrade' && payload?.action === 'run')
+  assert.equal(enRun[2].locale, 'en', 'en interface sends en')
+
+  const other = await runUpgradeThroughUi({ locale: 'ja' })
+  const otherRun = other.ctx.recorded.rpc.find(([, method, payload]) => method === 'feishu/upgrade' && payload?.action === 'run')
+  assert.equal(otherRun[2].locale, 'en', 'unsupported interface locales fall back to en')
+})
+
+test('client: an upgrade failure shows the server message without a duplicated prefix', async () => {
+  const message = '当前宿主没有提供插件管理器，请到插件页升级'
+  const { tree } = await runUpgradeThroughUi({
+    upgradeRunError: { code: 'host_manager_unavailable', message, details: {} },
+  })
+  const text = textOf(tree)
+  assert.ok(text.includes(message), `expected server message, got ${text}`)
+  assert.equal(text.includes('升级失败：'), false, 'no duplicated upgrade failure prefix')
+})
+
+test('client: the upgrade confirmation prompt names the target version', async () => {
+  const { captured } = loadClient()
+  const ctx = fakeCtx()
+  const { api, render } = makeReact()
+  captured.registrations[0].factory(() => api).apply(ctx)
+  const Page = ctx.recorded.components.main
+  const actions = ctx.recorded.registrations.find((entry) => entry.name === 'main').inject()
+  const props = {
+    t: translatorOf(ctx), view: 'page', rpc: actions.rpc,
+    currentLocale: actions.currentLocale, formSource: ctx.formSource,
+  }
+  let tree = render(Page, props)
+  await settle(5)
+  tree = render(Page, props)
+  const upgradeButton = collect(tree, (node) => node.type === 'button' && textOf(node) === '升级')[0]
+  assert.ok(upgradeButton, 'an upgrade button is rendered')
+  upgradeButton.props.onClick()
+  tree = render(Page, props)
+  assert.ok(textOf(tree).includes('升级到 0.23.0？'), `expected confirmation prompt, got ${textOf(tree)}`)
 })
 
 test('client: a status payload without connection degrades to one line and never throws', async () => {

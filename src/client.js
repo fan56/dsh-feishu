@@ -92,11 +92,12 @@ void (function feishuPanel() {
     upToDate: '已是最新',
     upgrade: '升级',
     upgradeConfirm: '确认升级',
+    upgradeConfirmPrompt: '升级到 {version}？',
     upgradeCancel: '取消',
     upgrading: '升级中…',
     upgraded: '已升级到 {version}，重启 dsh 后生效',
+    upgradedApplied: '已升级到 {version}，已生效',
     checkFailed: '检查更新失败：',
-    upgradeFailed: '升级失败：',
     retry: '重试',
     // ── connection ─────────────────────────────────────────────────────
     sectionConnection: '连接状态',
@@ -280,11 +281,12 @@ void (function feishuPanel() {
     upToDate: 'Up to date',
     upgrade: 'Upgrade',
     upgradeConfirm: 'Confirm upgrade',
+    upgradeConfirmPrompt: 'Upgrade to {version}?',
     upgradeCancel: 'Cancel',
     upgrading: 'Upgrading…',
     upgraded: 'Upgraded to {version}; restart dsh to apply',
+    upgradedApplied: 'Upgraded to {version}; applied',
     checkFailed: 'Update check failed: ',
-    upgradeFailed: 'Upgrade failed: ',
     retry: 'Retry',
     // ── connection ─────────────────────────────────────────────────────
     sectionConnection: 'Connection',
@@ -1315,7 +1317,7 @@ body[data-ds-dark-theme] .fsr-select{background-image:url("data:image/svg+xml,%3
        * polling); a failed check renders an inline error with a retry and
        * never blanks the page.
        */
-      function useUpgrade({ rpc, t, version }) {
+      function useUpgrade({ rpc, t, version, localeOf }) {
         const [state, setState] = useState({
           phase: 'idle', current: undefined, latest: undefined, updateAvailable: false,
           failure: '', failureKind: 'check', done: '',
@@ -1338,21 +1340,36 @@ body[data-ds-dark-theme] .fsr-select{background-image:url("data:image/svg+xml,%3
             setState((prev) => ({ ...prev, phase: 'failed', failureKind: 'check', failure: messageOf(error) }))
           }
         }, [rpc])
+        const runningRef = useRef(false)
         const run = useCallback(async () => {
-          if (rpc === undefined) return
+          if (rpc === undefined || runningRef.current) return
           const target = state.latest
           if (typeof target !== 'string' || target === '') return
+          runningRef.current = true
           setState((prev) => ({ ...prev, phase: 'upgrading', failure: '', failureKind: 'upgrade' }))
+          let active
           try {
-            const result = await rpc('upgrade', { action: 'run', target })
-            const done = result !== null && typeof result === 'object' && typeof result.version === 'string'
-              ? formatOf(t('upgraded'), { version: result.version })
-              : formatOf(t('upgraded'), { version: target })
+            active = typeof localeOf === 'function' ? localeOf() : undefined
+          } catch {
+            active = undefined
+          }
+          const locale = active === 'zh' ? 'zh' : 'en'
+          try {
+            const result = await rpc('upgrade', { action: 'run', target, locale })
+            const version = result !== null && typeof result === 'object' && typeof result.version === 'string'
+              ? result.version
+              : target
+            const template = result !== null && typeof result === 'object' && result.application === 'applied'
+              ? t('upgradedApplied')
+              : t('upgraded')
+            const done = formatOf(template, { version })
             setState((prev) => ({ ...prev, phase: 'upgraded', done, updateAvailable: false }))
           } catch (error) {
             setState((prev) => ({ ...prev, phase: 'failed', failureKind: 'upgrade', failure: messageOf(error) }))
+          } finally {
+            runningRef.current = false
           }
-        }, [rpc, state.latest, t])
+        }, [rpc, state.latest, t, localeOf])
         const current = state.current === undefined ? version : state.current
         return { ...state, current, check, run }
       }
@@ -1623,7 +1640,7 @@ body[data-ds-dark-theme] .fsr-select{background-image:url("data:image/svg+xml,%3
         } else if (upgrade.phase === 'failed') {
           statusNode = [
             h('span', { key: 'msg', className: 'fsr-err-text' },
-              `${upgrade.failureKind === 'upgrade' ? t('upgradeFailed') : t('checkFailed')}${upgrade.failure}`),
+              upgrade.failureKind === 'upgrade' ? upgrade.failure : `${t('checkFailed')}${upgrade.failure}`),
             h(Btn, {
               key: 'retry',
               variant: 'quiet',
@@ -1667,7 +1684,7 @@ body[data-ds-dark-theme] .fsr-select{background-image:url("data:image/svg+xml,%3
                   pending.then(() => { setConfirming(false); focus(['check']) })
                 }
               },
-            }, t('upgradeConfirm')))
+            }, upgrade.phase === 'upgrading' ? t('upgrading') : t('upgradeConfirm')))
             buttons.push(h(Btn, {
               key: 'cancel',
               small: true,
@@ -1675,7 +1692,8 @@ body[data-ds-dark-theme] .fsr-select{background-image:url("data:image/svg+xml,%3
               'data-fsr-focus': 'upgrade-cancel',
               onClick: () => { if (busy) return; setConfirming(false); focus(['check']) },
             }, t('upgradeCancel')))
-            buttons.push(h('span', { key: 'hint', className: 'fsr-hint' }, t('confirmHint')))
+            buttons.push(h('span', { key: 'hint', className: 'fsr-hint' },
+              formatOf(t('upgradeConfirmPrompt'), { version: upgrade.latest })))
           } else if (upgrade.updateAvailable === true && typeof upgrade.latest === 'string' && upgrade.phase === 'checked') {
             buttons.push(h(Btn, {
               key: 'upgrade',
@@ -2070,6 +2088,7 @@ body[data-ds-dark-theme] .fsr-select{background-image:url("data:image/svg+xml,%3
           rpc,
           t: tBound,
           version: norm === null ? undefined : norm.version,
+          localeOf: typeof props.currentLocale === 'function' ? props.currentLocale : undefined,
         })
         const [activeTab, selectTab] = useActiveTab(requestFocus)
         // Measure the sticky topbar so scroll-padding/section-anchors clear its real height
@@ -2199,6 +2218,14 @@ body[data-ds-dark-theme] .fsr-select{background-image:url("data:image/svg+xml,%3
           doc.head.append(style)
           return () => { style.remove() }
         }, `${PACKAGE}: panel style`)
+        const currentLocale = () => {
+          try {
+            const snapshot = typeof ctx.locale?.getSnapshot === 'function' ? ctx.locale.getSnapshot() : undefined
+            return snapshot === undefined || snapshot === null ? undefined : snapshot.active
+          } catch {
+            return undefined
+          }
+        }
         const rpc = async (endpoint, payload) => {
           const connection = ctx.connection
           if (connection === undefined || typeof connection.rpc?.call !== 'function') {
@@ -2213,6 +2240,7 @@ body[data-ds-dark-theme] .fsr-select{background-image:url("data:image/svg+xml,%3
         const actions = {
           t,
           rpc,
+          currentLocale,
           describe: (ref) => readCredential(ctx, ref),
           setKey: async (ref, value) => {
             unwrap(await credentialsSeam(ctx).set(ref, value), 'credentials.set')

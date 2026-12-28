@@ -40,7 +40,7 @@ Environment overrides (config wins): `DSH_FEISHU_APP_ID`, `DSH_FEISHU_APP_SECRET
 
 The plugin registers a standalone page in the left navigation bar as 「飞书机器人」 / "Feishu Bot". The Plugins-page row entry stays and renders the same page. Four tabs:
 
-- **Status**: four metric cards (long connection, `armed`, `configured`, bound session), then connection, runtime, version, actions, operators and app-credential cards. One "last updated + refresh" control, no polling. The version card shows current and latest version with 「检查更新」 and a two-click 「升级」 that pins the newer version inside the profile directory and asks for a restart.
+- **Status**: four metric cards (long connection, `armed`, `configured`, bound session), then connection, runtime, version, actions, operators and app-credential cards. One "last updated + refresh" control, no polling. The version card shows current and latest version with 「检查更新」 and a two-click 「升级」. The upgrade goes through the host plugin manager using the pnpm the host configured for this profile; the result is either "applied" or "restart required". When the host provides no plugin manager the button refuses and points to the Plugins page.
 - **Tunables**: the 12 hot-applied keys, each with a one-line explanation.
 - **Identity and access**: `mode`, `domain`, `stateScope`, `operators`, `appIdRef`, `appSecretRef`, written to the profile config; reconnects the bot (badged 「会重连机器人」). `baseUrl` is not shown on the settings page — set it through the patch config or `DSH_FEISHU_BASE_URL` only.
 - **App credentials**: written to the credential service, never a config file. Plaintext `appId` / `appSecret` remain for local tests and config reference only.

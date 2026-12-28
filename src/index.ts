@@ -700,7 +700,7 @@ export function apply(ctx: Context, config: Config = {}): void {
       return (entry: unknown, change: (current: Record<string, unknown>) => Record<string, unknown>) =>
         editor.edit(entry, c => change(c))
     })(),
-    upgrade: (action, target) => action === 'check' ? upgrade.check() : upgrade.run(target!),
+    upgrade: (action, target, locale) => action === 'check' ? upgrade.check() : upgrade.run(target!, locale),
     unbind: async () => {
       // Clear the persisted binding first (the durable record), then detach
       // the live binder — an absent live handle must not skip the store write.
